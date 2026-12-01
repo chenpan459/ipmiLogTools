@@ -59,22 +59,11 @@ if not exist "%OUT%\CHMC日志分析.exe" (
   exit /b 1
 )
 
-set "FOUND="
-for %%F in ("%OUT%\python3*.dll") do set "FOUND=%%~nxF"
-if not defined FOUND (
-  %PY% "%~dp0win_msg.py" no-dll
-  pause
-  exit /b 1
-)
-
 if exist "%~dp0build" rmdir /s /q "%~dp0build"
 
 echo.
-echo Built:
+echo Built one file:
 echo %OUT%\CHMC日志分析.exe
-echo.
-echo Runtime libraries:
-dir /b "%OUT%\python3*.dll" "%OUT%\vcruntime*.dll"
 echo.
 %PY% "%~dp0win_msg.py" ok "%OUT%\CHMC日志分析.exe"
 pause

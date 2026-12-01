@@ -28,7 +28,7 @@ def main() -> None:
         print("已生成，请运行这个文件：")
         print(exe)
         print()
-        print("程序在当前目录的 release 文件夹里。请保留整个 release 文件夹。")
+        print("运行库已经打进这一个 exe，拷贝这个文件即可。")
         print("也可以双击 CHMC日志分析.bat。")
         return
     text = MESSAGES.get(mode)

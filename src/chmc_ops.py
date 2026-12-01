@@ -6,7 +6,7 @@
 
 Windows 双击仓库根目录的 CHMC日志分析.bat。
 在 Windows 上双击 build_windows.bat，生成当前目录下的
-release\\CHMC日志分析.exe。整个 release 文件夹要一起保留。
+release\\CHMC日志分析.exe。运行库已经打进这一个文件。
 """
 
 from __future__ import annotations
