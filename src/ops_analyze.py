@@ -89,6 +89,8 @@ RX_TH = re.compile(r"(\S+)\s+set alert\s+(\S+)\s+threshold:\s*(\S+)")
 RX_AS = re.compile(r"as\s+->\s+(\w+),\s*cause:\s*(.*)$")
 RX_AS_REQ = re.compile(r"AS SW req:\s*(\w+),\s*switch to\s+(\w+)")
 RX_REASON = re.compile(r"reason:\s*(\d+)")
+RX_RETRY = re.compile(r"retry in\s*(\d+)s")
+RX_EGRESS_STOP = re.compile(r"dm\s+(\w+):\s+stopped,\s*(\d+)\s+items")
 RX_PSU = re.compile(r"PSU\[(\d+)\]\s+driver\s+(bind|unbind)")
 RX_CHASSIS = re.compile(r"chassis type\s+(\S+)\s+\(([^)]+)\)")
 RX_LED_REPLY = re.compile(r"slot#(\d+)\s+\(S(\d+)\)\s+set fru led state reply\s+(\w+)")
@@ -309,6 +311,19 @@ def classify(func: str, level: str, msg: str) -> list[dict]:
             reason = m.group(1) if m else "?"
             return [_op("link", f"DMS 断开（reason {reason}）", "DMS", "已断开", "disc")]
         return []
+
+    if func == "ws_schedule_reconnect" and "disconnected" in msg:
+        m = RX_RETRY.search(msg)
+        wait = m.group(1) if m else "?"
+        return [_op("link", f"DMS 断开，{wait} 秒后重连", "DMS", "计划重连", "reconn")]
+
+    if func == "dm_egress_batch":
+        m = RX_EGRESS_STOP.search(msg)
+        if not m:
+            return []
+        kind, count = m.groups()
+        name = {"report": "上报", "alert": "告警", "audit": "审计", "sync": "同步"}.get(kind, kind)
+        return [_op("link", f"DMS 断开后停止{name}（{count} 条）", "DMS", "已停止", "egress_stop")]
 
     if func == "chmc_register" and "trigger ws register" in msg:
         return [_op("link", "向 DMS 发起注册", "DMS", "已注册", "reg")]
@@ -713,6 +728,10 @@ def _brief(analysis: Analysis, first_error: dict | None) -> list[str]:
         link_bits.append(f"进程重启 {s['restart']:,} 次")
     if s.get("disc"):
         link_bits.append(f"DMS 断开 {s['disc']:,} 次")
+    if s.get("reconn"):
+        link_bits.append(f"断开后计划重连 {s['reconn']:,} 次")
+    if s.get("egress_stop"):
+        link_bits.append(f"断开后停止上报通道 {s['egress_stop']:,} 次")
     if s.get("mpu_lost"):
         link_bits.append(f"主用失联 {s['mpu_lost']:,} 次")
     if s.get("conn"):
@@ -813,6 +832,11 @@ def self_test() -> None:
         ("dm_send_alert", "I", "dm-fan#3 send alert id=3002 val=5780 clear=0", "触发"),
         ("dm_send_alert", "I", "dm-fan#3 send alert id=3002 val=0 clear=1", "清除"),
         ("wsc_rsp_cb", "W", "dms server disconnected, reason: 75, ws state: f, do clean", "reason 75"),
+        ("ws_schedule_reconnect", "W", "dms server disconnected, retry in 5s", "5 秒后重连"),
+        ("dm_egress_batch", "I", "dm report: stopped, 29 items", "停止上报（29 条）"),
+        ("dm_egress_batch", "I", "dm alert: stopped, 31 items", "停止告警（31 条）"),
+        ("dm_egress_batch", "I", "dm audit: stopped, 2 items", "停止审计（2 条）"),
+        ("dm_egress_batch", "I", "dm audit: full trigger, 1 items", None),
         ("wsc_rsp_cb", "I", "CLIENT_ESTABLISHED", "已连接"),
         ("as_state_change", "I", "as -> STANDBY, cause: dms lost, restart chmc process", "备用"),
         ("handle_as_switch", "I", "recv AS_SWITCH rsp, agree to: 0", None),

@@ -166,12 +166,7 @@ def read_context(analysis: Analysis, raw_path: str, line: int, start: int, end: 
     }
 
 
-def open_external(path: str) -> None:
-    if sys.platform == "win32":
-        os_start = getattr(__import__("os"), "startfile")
-        os_start(path)
-        return
-    command = ["open", path] if sys.platform == "darwin" else ["xdg-open", path]
+def _spawn(command: list[str]) -> None:
     subprocess.Popen(
         command,
         stdin=subprocess.DEVNULL,
@@ -179,6 +174,152 @@ def open_external(path: str) -> None:
         stderr=subprocess.DEVNULL,
         start_new_session=True,
     )
+
+
+def choose_dropped(paths: list[str]) -> Path | None:
+    files: list[Path] = []
+    for raw in paths:
+        path = Path(raw)
+        if path.is_dir():
+            return path
+        if path.is_file():
+            files.append(path)
+    return files[0] if files else None
+
+
+def install_windows_drop(widget: tk.Misc, callback) -> None:
+    """Accept a folder or file dropped from Explorer onto the window.
+
+    The system calls the window procedure on the UI thread while Tk is inside
+    its message loop. Touching Tk there crashes the process, so paths are only
+    queued and read back by a timer started from Tk.
+    """
+    if sys.platform != "win32":
+        return
+    try:
+        from ctypes import wintypes
+    except ImportError:
+        return
+    user32 = ctypes.windll.user32
+    shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+    is_64 = ctypes.sizeof(ctypes.c_void_p) == 8
+    get_long = user32.GetWindowLongPtrW if is_64 else user32.GetWindowLongW
+    set_long = user32.SetWindowLongPtrW if is_64 else user32.SetWindowLongW
+    get_long.restype = ctypes.c_void_p
+    get_long.argtypes = [wintypes.HWND, ctypes.c_int]
+    set_long.restype = ctypes.c_void_p
+    set_long.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_void_p]
+    user32.CallWindowProcW.restype = ctypes.c_ssize_t
+    user32.CallWindowProcW.argtypes = [ctypes.c_void_p, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    user32.GetParent.argtypes = [wintypes.HWND]
+    user32.GetParent.restype = wintypes.HWND
+    shell32.DragAcceptFiles.argtypes = [wintypes.HWND, wintypes.BOOL]
+    query = shell32.DragQueryFileW
+    query.argtypes = [wintypes.HANDLE, wintypes.UINT, ctypes.c_wchar_p, wintypes.UINT]
+    query.restype = wintypes.UINT
+    shell32.DragFinish.argtypes = [wintypes.HANDLE]
+
+    hwnd = widget.winfo_id()
+    while True:
+        parent = user32.GetParent(hwnd)
+        if not parent:
+            break
+        hwnd = parent
+    shell32.DragAcceptFiles(hwnd, True)
+    previous = get_long(hwnd, -4)
+    WM_DROPFILES = 0x0233
+    pending: list[str] = []
+
+    def read_drop(hdrop) -> list[str]:
+        count = query(hdrop, 0xFFFFFFFF, None, 0)
+        if count <= 0 or count > 64:
+            return []
+        found = []
+        for index in range(count):
+            length = query(hdrop, index, None, 0)
+            if length <= 0 or length > 32768:
+                continue
+            buf = ctypes.create_unicode_buffer(length + 1)
+            query(hdrop, index, buf, length + 1)
+            if buf.value:
+                found.append(buf.value)
+        return found
+
+    def proc(hw, msg, wp, lp):
+        if msg == WM_DROPFILES:
+            hdrop = int(wp)
+            try:
+                pending.extend(read_drop(hdrop))
+            except Exception:
+                pass
+            try:
+                shell32.DragFinish(hdrop)
+            except Exception:
+                pass
+            return 0
+        return user32.CallWindowProcW(previous, hw, msg, wp, lp)
+
+    def poll() -> None:
+        if pending:
+            items = pending[:]
+            pending.clear()
+            try:
+                callback(items)
+            except Exception as exc:  # noqa: BLE001 - shown instead of killing the window
+                messagebox.showerror("无法打开", str(exc))
+        try:
+            widget.after(200, poll)
+        except tk.TclError:
+            return
+
+    wndproc = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)(proc)
+    widget._drop_proc = wndproc
+    widget._drop_prev = previous
+    widget._drop_pending = pending
+    set_long(hwnd, -4, ctypes.cast(wndproc, ctypes.c_void_p))
+    widget.after(200, poll)
+
+
+def open_external(path: str) -> None:
+    if sys.platform == "win32":
+        os_start = getattr(__import__("os"), "startfile")
+        os_start(path)
+        return
+    command = ["open", path] if sys.platform == "darwin" else ["xdg-open", path]
+    _spawn(command)
+
+
+def open_containing_folder(path: str) -> None:
+    """Open the file's folder and select the file."""
+    target = str(Path(path).expanduser().resolve())
+    if sys.platform == "win32":
+        _spawn(["explorer", f"/select,{target}"])
+        return
+    if sys.platform == "darwin":
+        _spawn(["open", "-R", target])
+        return
+    uri = Path(target).as_uri()
+    try:
+        result = subprocess.run(
+            [
+                "dbus-send", "--session", "--type=method_call",
+                "--dest=org.freedesktop.FileManager1",
+                "/org/freedesktop/FileManager1",
+                "org.freedesktop.FileManager1.ShowItems",
+                "array:string:" + uri,
+                "string:",
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+            check=False,
+        )
+        if result.returncode == 0:
+            return
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    _spawn(["xdg-open", str(Path(target).parent)])
 
 
 class Analyzer:
@@ -257,8 +398,9 @@ class DesktopApp:
         if auto and log_path is not None and log_path.exists():
             self.analyze(str(log_path))
         else:
-            self.status_var.set("选择一个目录或一个日志文件")
+            self.status_var.set("选择目录或文件，也可以把目录拖到窗口")
             self.path_var.set("")
+        install_windows_drop(root, self.accept_dropped)
 
     def _style(self) -> None:
         style = ttk.Style()
@@ -290,9 +432,6 @@ class DesktopApp:
             disabledforeground="#5c6b7c",
         )
 
-    def show_version(self) -> None:
-        messagebox.showinfo("版本", f"CHMC 日志操作分析\n版本 {VERSION}")
-
     def _build(self) -> None:
         self.root.columnconfigure(0, weight=1)
         self.root.rowconfigure(3, weight=1)
@@ -304,7 +443,6 @@ class DesktopApp:
         tk.Label(header, textvariable=self.path_var, bg=PANEL, fg=MUTED, anchor="w").pack(side="left", fill="x", expand=True, padx=12)
         self.status_var = tk.StringVar(value="")
         tk.Label(header, textvariable=self.status_var, bg=PANEL, fg=MUTED).pack(side="left", padx=8)
-        self._button(header, "版本", self.show_version).pack(side="left", padx=4)
         self._button(header, "选择目录", self.pick_dir).pack(side="left", padx=4)
         self._button(header, "选择文件", self.pick_file).pack(side="left")
 
@@ -317,19 +455,32 @@ class DesktopApp:
         body.grid(row=3, column=0, sticky="nsew")
         left = tk.Frame(body, bg=BG)
         right = tk.Frame(body, bg=PANEL)
-        body.add(left, minsize=520)
-        body.add(right, minsize=360)
+        body.add(left, minsize=360, stretch="always")
+        body.add(right, minsize=360, stretch="always")
+
+        def split_even() -> None:
+            width = body.winfo_width()
+            if width <= 1:
+                body.after(50, split_even)
+                return
+            body.sash_place(0, width // 2, 1)
+
+        body.after_idle(split_even)
 
         tools = tk.Frame(left, bg=BG, padx=8, pady=8)
         tools.pack(fill="x")
+        self.pager_var = tk.StringVar(value="")
+        self._button(tools, "下一页", self.next_page).pack(side="right", padx=(2, 0))
+        self._button(tools, "上一页", self.prev_page).pack(side="right", padx=2)
+        tk.Label(tools, textvariable=self.pager_var, bg=BG, fg=MUTED).pack(side="right", padx=6)
         self.query_var = tk.StringVar()
         self.query_var.trace_add("write", self._on_search)
         tk.Entry(
             tools, textvariable=self.query_var, bg=PANEL, fg=TEXT, insertbackground=TEXT,
-            relief="flat", width=28, highlightthickness=1, highlightbackground=LINE, highlightcolor=GREEN,
+            relief="flat", width=16, highlightthickness=1, highlightbackground=LINE, highlightcolor=GREEN,
         ).pack(side="left", padx=(0, 6), ipady=4)
         self.file_var = tk.StringVar(value="全部文件")
-        self.file_box = ttk.Combobox(tools, textvariable=self.file_var, state="readonly", width=28)
+        self.file_box = ttk.Combobox(tools, textvariable=self.file_var, state="readonly", width=12)
         self.file_box["values"] = ("全部文件",)
         self.file_box.pack(side="left", padx=4)
         self.file_box.bind("<<ComboboxSelected>>", lambda _e: self.reload(reset=True))
@@ -338,10 +489,6 @@ class DesktopApp:
         order.pack(side="left", padx=4)
         order.bind("<<ComboboxSelected>>", lambda _e: self.reload(reset=True))
         self.detail_btn = self._button(tools, "展开明细", self.toggle_detail)
-        self.pager_var = tk.StringVar(value="")
-        tk.Label(tools, textvariable=self.pager_var, bg=BG, fg=MUTED).pack(side="left", padx=6)
-        self._button(tools, "上一页", self.prev_page).pack(side="left", padx=2)
-        self._button(tools, "下一页", self.next_page).pack(side="left")
 
         self.table_frame = tk.Frame(left, bg=BG)
         self.table_frame.pack(fill="both", expand=True)
@@ -359,7 +506,9 @@ class DesktopApp:
         self.jump_btn = self._button(log_head, "定位", self.jump_hit)
         self.open_btn = self._button(log_head, "系统打开", self.system_open)
         self.open_btn.configure(bg="#d5dbe2", activebackground="#c5ced6")
-        for button in (self.open_btn, self.jump_btn, self.later_btn, self.earlier_btn):
+        self.folder_btn = self._button(log_head, "打开目录", self.open_folder)
+        self.folder_btn.configure(bg="#d5dbe2", activebackground="#c5ced6")
+        for button in (self.open_btn, self.folder_btn, self.jump_btn, self.later_btn, self.earlier_btn):
             button.pack(side="right", padx=3)
         self._set_log_buttons(False)
 
@@ -401,6 +550,14 @@ class DesktopApp:
         if self.log_path is not None and self.log_path.parent.exists():
             return str(self.log_path.parent)
         return str(Path.home())
+
+    def accept_dropped(self, paths: list[str]) -> None:
+        chosen = choose_dropped(paths)
+        if chosen is None:
+            messagebox.showwarning("无法打开", "请把日志目录拖到窗口上")
+            return
+        self.log_path = chosen
+        self.analyze(str(chosen))
 
     def pick_dir(self) -> None:
         chosen = filedialog.askdirectory(title="选择日志目录", initialdir=self.initial_dir())
@@ -695,6 +852,14 @@ class DesktopApp:
         except Exception as exc:  # noqa: BLE001
             messagebox.showerror("无法打开", str(exc))
 
+    def open_folder(self) -> None:
+        if not self.log_state:
+            return
+        try:
+            open_containing_folder(self.log_state["path"])
+        except Exception as exc:  # noqa: BLE001
+            messagebox.showerror("无法打开目录", str(exc))
+
     def _paint_log(self, data: dict) -> None:
         self.log_title.set(f"{data['file']}:{self.log_state['line']}")
         self.log_path_var.set(data["path"])
@@ -717,7 +882,7 @@ class DesktopApp:
 
     def _set_log_buttons(self, enabled: bool) -> None:
         state = "normal" if enabled else "disabled"
-        for button in (self.earlier_btn, self.later_btn, self.jump_btn, self.open_btn):
+        for button in (self.earlier_btn, self.later_btn, self.jump_btn, self.folder_btn, self.open_btn):
             button.configure(state=state)
 
 
