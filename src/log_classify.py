@@ -1,0 +1,351 @@
+"""把一行 CHMC 日志归成可展示的操作。
+
+这里只判断「这一行是什么操作」，不读文件、不算汇总。
+"""
+
+from __future__ import annotations
+
+import re
+
+POWER_WORD = {
+    "wakeup": "唤醒",
+    "sleep": "休眠",
+    "on": "上电",
+    "off": "下电",
+    "booting": "启动中",
+    "unknown": "未知",
+    "reset": "复位",
+}
+LED_WORD = {"0": "关闭", "2": "闪烁", "off": "关闭", "on": "常亮", "flash": "闪烁"}
+AS_WORD = {"ACTIVE": "主用", "STANDBY": "备用", "active": "主用", "standby": "备用"}
+CAUSE_WORD = {
+    "dms lost, restart chmc process": "DMS 丢失，并重启进程",
+    "peer active, restart chmc process": "对端成为主用，并重启进程",
+    "peer died": "对端失效",
+    "preferred": "本侧优先",
+}
+
+CAT_LABEL = {
+    "power": "电源控制",
+    "led": "定位灯",
+    "emu": "编码卡",
+    "fru": "FRU执行",
+    "power_state": "电源状态",
+    "present": "在位",
+    "as": "主备",
+    "link": "DMS链路",
+    "process": "进程",
+    "psu": "电源模块",
+    "threshold": "告警阈值",
+    "alert": "告警",
+    "issue": "异常",
+}
+
+KEY_CATS = ("power", "led", "emu", "fru", "as", "link", "process", "psu", "threshold")
+STATE_CATS = ("power_state", "present")
+PERIODIC = {
+    "sw_bandwidth_update": "带宽更新",
+    "handle_get_version_rsp": "版本应答",
+    "handle_as_sync_req": "数据同步",
+    "handle_report_app_status": "应用状态上报",
+    "sw_slot_push": "交换槽位通知",
+    "sw_msg_send_by_type": "交换命令发送",
+    "dm_report_period_cb": "周期上报",
+    "ws_send": "WebSocket 发送",
+    "handle_ws_rx_msg": "WebSocket 接收",
+}
+
+RX_POWER = re.compile(r"type:\s*(\S+),\s*chassis slot:\s*(\d+),\s*action:\s*(\w+)")
+RX_LED = re.compile(r"slot:\s*(\d+),\s*action:\s*(\w+)")
+RX_EMU = re.compile(r"chassis slot:\s*(\d+)\s*->\s*real\s*(\d+),\s*type:\s*(\d+)")
+RX_FRU = re.compile(r"fru ctrl,\s*slot#(\d+)\s+\(S(\d+)\)\s*->\s*bc\s+(\w+)")
+RX_FRU_SKIP = re.compile(r"slot#(\d+)\s+\(S(\d+)\)\s+already at <bc\s+(\w+)>")
+RX_FRU_REJ = re.compile(r"slot#(\d+)\s+\(S(\d+)\)\s+fru ctrl <bc\s+(\w+)>\s+rejected:\s*(\d+)ms")
+RX_FRU_OK = re.compile(r"slot#(\d+)\s+\(S(\d+)\)\s+accepted:\s*bc\s+(\w+)")
+RX_FRU_DONE = re.compile(r"slot#(\d+)\s+\(S(\d+)\)\s+<bc\s+(\w+)>\s+done")
+RX_STATE = re.compile(r"slot#(\d+)\s+\(S(\d+)\)\s+power state\s+->\s+(\w+)")
+RX_PRESENT = re.compile(r"slot#(\d+)\s+\(S(\d+)\)\s+(present|absent)")
+RX_ALERT = re.compile(r"(\S+)\s+send alert id=(\d+)\s+val=(\S+)\s+clear=(\d+)")
+RX_PWR_ALERT = re.compile(
+    r"slot#(\d+)\s+\(S(\d+)\)\s+brd power alert id=(\d+)\s+delta=(\S+)\s+clear=(\d+)"
+)
+RX_TH = re.compile(r"(\S+)\s+set alert\s+(\S+)\s+threshold:\s*(\S+)")
+RX_AS = re.compile(r"as\s+->\s+(\w+),\s*cause:\s*(.*)$")
+RX_AS_REQ = re.compile(r"AS SW req:\s*(\w+),\s*switch to\s+(\w+)")
+RX_REASON = re.compile(r"reason:\s*(\d+)")
+RX_RETRY = re.compile(r"retry in\s*(\d+)s")
+RX_EGRESS_STOP = re.compile(r"dm\s+(\w+):\s+stopped,\s*(\d+)\s+items")
+RX_PSU = re.compile(r"PSU\[(\d+)\]\s+driver\s+(bind|unbind)")
+RX_CHASSIS = re.compile(r"chassis type\s+(\S+)\s+\(([^)]+)\)")
+RX_LED_REPLY = re.compile(r"slot#(\d+)\s+\(S(\d+)\)\s+set fru led state reply\s+(\w+)")
+RX_EMU_REPLY = re.compile(r"slot#(\d+)\s+\(S(\d+)\)\s+encoding card ctrl reply\s+(\w+)")
+SIG_HEX = re.compile(r"0x[0-9a-fA-F]+")
+SIG_NUM = re.compile(r"\d+")
+
+
+def power_cn(word: str) -> str:
+    return POWER_WORD.get(word, word)
+
+
+def classify(func: str, level: str, msg: str) -> list[dict]:
+    """Return zero or more operation records for one log line."""
+    if func == "handle_ctrl_power":
+        m = RX_POWER.search(msg)
+        if not m:
+            return [_raw("power", msg, "", "已下发")]
+        _typ, slot, action = m.groups()
+        stat = {"wakeup": "power_wakeup", "sleep": "power_sleep"}.get(action, "power_other")
+        return [_op(
+            "power",
+            f"机箱槽位 {slot} {power_cn(action)}",
+            f"机箱槽位 {slot}",
+            "已下发",
+            stat,
+        )]
+
+    if func == "handle_ctrl_locate_led":
+        m = RX_LED.search(msg)
+        if not m:
+            return [_raw("led", msg, "", "已下发")]
+        slot, action = m.groups()
+        name = LED_WORD.get(action)
+        stat = {"0": "led_off", "off": "led_off", "2": "led_flash", "flash": "led_flash"}.get(action, "led_other")
+        title = f"机箱槽位 {slot} 定位灯{name}" if name else f"机箱槽位 {slot} 定位灯动作 {action}"
+        return [_op("led", title, f"机箱槽位 {slot}", "已下发", stat)]
+
+    if func == "handle_encoding_card_ctrl":
+        m = RX_EMU.search(msg)
+        if not m:
+            return [_raw("emu", msg, "", "已下发")]
+        chassis, real, typ = m.groups()
+        return [_op(
+            "emu",
+            f"编码卡控制：机箱槽位 {chassis} → FRU槽位 {real}，类型 {typ}",
+            f"机箱槽位 {chassis} / FRU槽位 {real}",
+            "已下发",
+            "emu",
+        )]
+
+    if func == "brd_fru_ctrl":
+        m = RX_FRU_REJ.search(msg)
+        if m:
+            slot, _s, action, gap = m.groups()
+            return [_op(
+                "fru",
+                f"FRU槽位 {slot} {power_cn(action)}被拒绝（距上次 {gap} ms）",
+                f"FRU槽位 {slot}",
+                "已拒绝",
+                "fru_reject",
+            )]
+        m = RX_FRU_SKIP.search(msg)
+        if m:
+            slot, _s, action = m.groups()
+            return [_op(
+                "fru",
+                f"FRU槽位 {slot} 已在{power_cn(action)}目标，跳过",
+                f"FRU槽位 {slot}",
+                "已跳过",
+                "fru_skip",
+            )]
+        m = RX_FRU.search(msg)
+        if m:
+            slot, _s, action = m.groups()
+            return [_op(
+                "fru",
+                f"FRU槽位 {slot} 执行{power_cn(action)}",
+                f"FRU槽位 {slot}",
+                "已执行",
+                "fru_run",
+            )]
+        return [_raw("fru", msg, "", "")]
+
+    if func == "brd_fru_ctrl_reply":
+        m = RX_FRU_OK.search(msg)
+        if not m:
+            return [_raw("fru", msg, "", "已接受")]
+        slot, _s, action = m.groups()
+        return [_op("fru", f"FRU槽位 {slot} 接受{power_cn(action)}", f"FRU槽位 {slot}", "已接受", "fru_accept")]
+
+    if func == "pwr_ctrl_check":
+        m = RX_FRU_DONE.search(msg)
+        if not m:
+            return [_raw("fru", msg, "", "已完成")]
+        slot, _s, action = m.groups()
+        return [_op("fru", f"FRU槽位 {slot} {power_cn(action)}完成", f"FRU槽位 {slot}", "已完成", "fru_done")]
+
+    if func == "handle_set_fru_led_state_reply":
+        m = RX_LED_REPLY.search(msg)
+        if not m:
+            return [_raw("led", msg, "", "已应答")]
+        slot, _s, how = m.groups()
+        result = "已应答" if how == "ok" else how
+        return [_op("led", f"FRU槽位 {slot} 定位灯设置{result}", f"FRU槽位 {slot}", result, "led_reply")]
+
+    if func == "handle_encoding_card_ctrl_reply":
+        m = RX_EMU_REPLY.search(msg)
+        if not m:
+            return [_raw("emu", msg, "", "已应答")]
+        slot, _s, how = m.groups()
+        result = "已应答" if how == "ok" else how
+        return [_op("emu", f"FRU槽位 {slot} 编码卡控制{result}", f"FRU槽位 {slot}", result, "emu_reply")]
+
+    if func == "brd_power_state_change":
+        m = RX_STATE.search(msg)
+        if not m:
+            return [_raw("power_state", msg, "", "")]
+        slot, code, state = m.groups()
+        return [_op(
+            "power_state",
+            f"FRU槽位 {slot} 电源变为{power_cn(state)}",
+            f"FRU槽位 {slot} · S{code}",
+            power_cn(state),
+            f"state_{state}",
+        )]
+
+    if func == "slot_present_set":
+        m = RX_PRESENT.search(msg)
+        if not m:
+            return [_raw("present", msg, "", "")]
+        slot, code, flag = m.groups()
+        name = "在位" if flag == "present" else "不在位"
+        return [_op("present", f"FRU槽位 {slot} {name}", f"FRU槽位 {slot} · S{code}", name, flag)]
+
+    if func == "dm_send_alert":
+        m = RX_ALERT.search(msg)
+        if not m:
+            return [_raw("alert", msg, "", "")]
+        obj, aid, val, clear = m.groups()
+        raised = clear == "0"
+        return [_op(
+            "alert",
+            f"{obj} 告警 {aid} {'触发' if raised else '清除'}，值 {val}",
+            obj,
+            "触发" if raised else "清除",
+            "alert_raise" if raised else "alert_clear",
+            extra={"alert_id": aid, "value": val, "clear": clear},
+        )]
+
+    if func == "brd_pwr_alert_send":
+        m = RX_PWR_ALERT.search(msg)
+        if not m:
+            return [_raw("alert", msg, "", "")]
+        slot, code, aid, delta, clear = m.groups()
+        raised = clear == "0"
+        return [_op(
+            "alert",
+            f"FRU槽位 {slot} 功耗告警 {aid} {'触发' if raised else '清除'}，{delta}",
+            f"FRU槽位 {slot} · S{code}",
+            "触发" if raised else "清除",
+            "pwr_alert_raise" if raised else "pwr_alert_clear",
+            extra={"alert_id": aid, "value": delta, "clear": clear},
+        )]
+
+    if func == "alert_threshold_set_cb":
+        m = RX_TH.search(msg)
+        if not m:
+            return [_raw("threshold", msg, "", "已设置")]
+        obj, aid, val = m.groups()
+        return [_op("threshold", f"设置 {obj} 告警 {aid} 阈值 {val}", obj, "已设置", "threshold",
+                    extra={"alert_id": aid, "value": val})]
+
+    if func == "as_state_change":
+        m = RX_AS.search(msg)
+        if not m:
+            return [_raw("as", msg, "", "")]
+        side, cause = m.group(1), m.group(2).strip()
+        cause_cn = CAUSE_WORD.get(cause, cause)
+        return [_op(
+            "as",
+            f"主备变为{AS_WORD.get(side, side)}（{cause_cn}）",
+            "MPU",
+            AS_WORD.get(side, side),
+            "as_change",
+        )]
+
+    if func == "handle_as_switch":
+        m = RX_AS_REQ.search(msg)
+        if not m:
+            return []
+        src, dst = m.groups()
+        return [_op(
+            "as",
+            f"主备请求：{AS_WORD.get(src, src)} → {AS_WORD.get(dst, dst)}",
+            "MPU",
+            AS_WORD.get(dst, dst),
+            "as_req",
+        )]
+
+    if func == "handle_as_hb" and "switch to active" in msg:
+        return [_op("as", "心跳判定：优先侧切换到主用", "MPU", "主用", "as_hb")]
+
+    if func == "as_dms_connection_lost":
+        return [_op("link", "主用 MPU 失去 DMS 连接，切换到备用", "DMS", "已断开", "mpu_lost")]
+
+    if func == "as_peer_rst":
+        return [_op("as", "复位对端", "MPU", "已复位", "peer_rst")]
+
+    if func == "restart_chmc_process":
+        return [_op("process", "重启 chmc 进程", "chmc", "已重启", "restart")]
+
+    if func == "wsc_rsp_cb":
+        if "CLIENT_ESTABLISHED" in msg:
+            return [_op("link", "DMS 已连接", "DMS", "已连接", "conn")]
+        if "disconnected" in msg:
+            m = RX_REASON.search(msg)
+            reason = m.group(1) if m else "?"
+            return [_op("link", f"DMS 断开（reason {reason}）", "DMS", "已断开", "disc")]
+        return []
+
+    if func == "ws_schedule_reconnect" and "disconnected" in msg:
+        m = RX_RETRY.search(msg)
+        wait = m.group(1) if m else "?"
+        return [_op("link", f"DMS 断开，{wait} 秒后重连", "DMS", "计划重连", "reconn")]
+
+    if func == "dm_egress_batch":
+        m = RX_EGRESS_STOP.search(msg)
+        if not m:
+            return []
+        kind, count = m.groups()
+        name = {"report": "上报", "alert": "告警", "audit": "审计", "sync": "同步"}.get(kind, kind)
+        return [_op("link", f"DMS 断开后停止{name}（{count} 条）", "DMS", "已停止", "egress_stop")]
+
+    if func == "chmc_register" and "trigger ws register" in msg:
+        return [_op("link", "向 DMS 发起注册", "DMS", "已注册", "reg")]
+
+    if func == "boards_init" and "finished" in msg:
+        return [_op("process", "板卡初始化完成", "chmc", "就绪", "boards")]
+
+    if func == "chassis_slot_init":
+        m = RX_CHASSIS.search(msg)
+        if not m:
+            return [_raw("process", msg, "机箱", "")]
+        model, name = m.groups()
+        return [_op("process", f"识别机箱 {model}（{name}）", name, "已识别", "chassis")]
+
+    if func == "psu_process_udev_event":
+        m = RX_PSU.search(msg)
+        if not m:
+            return [_raw("psu", msg, "", "")]
+        idx, how = m.groups()
+        verb = "绑定" if how == "bind" else "解绑"
+        return [_op("psu", f"PSU{idx} 驱动{verb}，触发重新初始化", f"PSU{idx}", verb, f"psu_{how}")]
+
+    return []
+
+
+def _op(cat, title, target, result, stat, extra=None) -> dict:
+    item = {
+        "cat": cat,
+        "title": title,
+        "target": target,
+        "result": result,
+        "stat": stat,
+    }
+    if extra:
+        item["extra"] = extra
+    return item
+
+
+def _raw(cat, msg, target, result) -> dict:
+    return {"cat": cat, "title": msg.strip()[:180], "target": target, "result": result, "stat": ""}
+

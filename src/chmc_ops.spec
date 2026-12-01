@@ -55,6 +55,9 @@ a = Analysis(
     datas=[],
     hiddenimports=[
         "ops_analyze",
+        "log_classify",
+        "app_window",
+        "win_shell",
         "tkinter",
         "tkinter.constants",
         "tkinter.commondialog",
