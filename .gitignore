@@ -8,6 +8,7 @@ __pycache__/
 
 build/
 dist/
+release/
 *.egg-info/
 .eggs/
 *.egg

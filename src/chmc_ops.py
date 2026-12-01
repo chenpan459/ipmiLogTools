@@ -5,8 +5,8 @@
     ./chmc-ops
 
 Windows 双击仓库根目录的 CHMC日志分析.bat。
-在 Windows 上双击 build_windows.bat，生成
-src\\dist\\CHMC日志分析\\CHMC日志分析.exe。整个文件夹要一起保留。
+在 Windows 上双击 build_windows.bat，生成当前目录下的
+release\\CHMC日志分析.exe。整个 release 文件夹要一起保留。
 """
 
 from __future__ import annotations
@@ -22,17 +22,20 @@ from tkinter import filedialog, messagebox, ttk
 
 from ops_analyze import KEY_CATS, STATE_CATS, Analysis, analyze, query_rows, self_test
 
-BG = "#101418"
-PANEL = "#181e26"
-PANEL2 = "#202833"
-LINE = "#313b49"
-TEXT = "#e6edf5"
-MUTED = "#8d9aab"
-GREEN = "#3ecf8e"
-AMBER = "#e2b15a"
-RED = "#f07178"
-BLUE = "#8eb6ff"
-HIT = "#3a3018"
+VERSION = "1.0.0"
+
+BG = "#f4f6f8"
+PANEL = "#ffffff"
+PANEL2 = "#e8eef3"
+LINE = "#b7c3ce"
+TEXT = "#1b2430"
+MUTED = "#3d4b5c"
+GREEN = "#0b6a3c"
+AMBER = "#8a5600"
+RED = "#b42318"
+BLUE = "#1d4f91"
+HIT = "#ffe08a"
+ON_PRIMARY = "#ffffff"
 
 PILLS = [
     ("key", "关键操作"),
@@ -227,7 +230,7 @@ class Analyzer:
 
 
 class DesktopApp:
-    def __init__(self, root: tk.Tk, log_path: Path, auto: bool) -> None:
+    def __init__(self, root: tk.Tk, log_path: Path | None, auto: bool) -> None:
         self.root = root
         self.engine = Analyzer()
         self.log_path = log_path
@@ -244,50 +247,64 @@ class DesktopApp:
         self.ui_font = ("Microsoft YaHei UI", 10) if sys.platform == "win32" else ("TkDefaultFont", 10)
         self.mono = ("Consolas", 10) if sys.platform == "win32" else ("TkFixedFont", 10)
 
-        root.title("CHMC 日志操作分析")
+        root.title(f"CHMC 日志操作分析 {VERSION}")
         root.geometry("1280x820")
         root.minsize(960, 640)
         root.configure(bg=BG)
         root.option_add("*Font", self.ui_font)
         self._style()
         self._build()
-        if auto and log_path.exists():
+        if auto and log_path is not None and log_path.exists():
             self.analyze(str(log_path))
         else:
             self.status_var.set("选择一个目录或一个日志文件")
-            self.path_var.set(str(log_path))
+            self.path_var.set("")
 
     def _style(self) -> None:
         style = ttk.Style()
         style.theme_use("clam")
         style.configure(".", background=BG, foreground=TEXT, bordercolor=LINE, font=self.ui_font)
         style.configure("Treeview", background=PANEL, fieldbackground=PANEL, foreground=TEXT, rowheight=28, borderwidth=0, font=self.ui_font)
-        style.configure("Treeview.Heading", background="#1a212b", foreground=MUTED, relief="flat", font=self.ui_font)
-        style.map("Treeview", background=[("selected", "#243246")], foreground=[("selected", TEXT)])
-        style.configure("TCombobox", fieldbackground=PANEL, background=PANEL2, foreground=TEXT, arrowcolor=TEXT)
+        style.configure("Treeview.Heading", background="#e7eef5", foreground=TEXT, relief="flat", font=self.ui_font)
+        style.map("Treeview", background=[("selected", "#d7e6f8")], foreground=[("selected", TEXT)])
+        style.configure("TCombobox", fieldbackground=PANEL, background=PANEL, foreground=TEXT, arrowcolor=TEXT)
+        style.map(
+            "TCombobox",
+            fieldbackground=[("readonly", PANEL)],
+            foreground=[("readonly", TEXT)],
+            selectbackground=[("readonly", "#d7e6f8")],
+            selectforeground=[("readonly", TEXT)],
+        )
         style.configure("Vertical.TScrollbar", background=PANEL2, troughcolor=BG, bordercolor=BG, arrowcolor=TEXT)
         style.configure("Horizontal.TScrollbar", background=PANEL2, troughcolor=BG, bordercolor=BG, arrowcolor=TEXT)
 
     def _button(self, parent, text, command, primary=False) -> tk.Button:
-        bg = "#1c6b4a" if primary else PANEL2
+        if primary:
+            bg, fg, active = GREEN, ON_PRIMARY, "#0e8550"
+        else:
+            bg, fg, active = PANEL, TEXT, "#e4ebf2"
         return tk.Button(
-            parent, text=text, command=command, bg=bg, fg=TEXT, font=self.ui_font,
-            activebackground="#2f8d62" if primary else "#2a3340",
-            activeforeground=TEXT, relief="flat", bd=0, padx=12, pady=6,
+            parent, text=text, command=command, bg=bg, fg=fg, font=self.ui_font,
+            activebackground=active, activeforeground=fg, relief="flat", bd=0, padx=12, pady=6,
             highlightthickness=1, highlightbackground=LINE, highlightcolor=GREEN,
+            disabledforeground="#5c6b7c",
         )
+
+    def show_version(self) -> None:
+        messagebox.showinfo("版本", f"CHMC 日志操作分析\n版本 {VERSION}")
 
     def _build(self) -> None:
         self.root.columnconfigure(0, weight=1)
         self.root.rowconfigure(3, weight=1)
 
-        header = tk.Frame(self.root, bg="#141a21", padx=12, pady=10)
+        header = tk.Frame(self.root, bg=PANEL, padx=12, pady=10, highlightthickness=1, highlightbackground=LINE)
         header.grid(row=0, column=0, sticky="ew")
-        tk.Label(header, text="CHMC 日志操作分析", bg="#141a21", fg=GREEN, font=(self.ui_font[0], 13, "bold")).pack(side="left")
+        tk.Label(header, text="CHMC 日志操作分析", bg=PANEL, fg=TEXT, font=(self.ui_font[0], 13, "bold")).pack(side="left")
         self.path_var = tk.StringVar()
-        tk.Label(header, textvariable=self.path_var, bg="#141a21", fg=MUTED, anchor="w").pack(side="left", fill="x", expand=True, padx=12)
+        tk.Label(header, textvariable=self.path_var, bg=PANEL, fg=MUTED, anchor="w").pack(side="left", fill="x", expand=True, padx=12)
         self.status_var = tk.StringVar(value="")
-        tk.Label(header, textvariable=self.status_var, bg="#141a21", fg=MUTED).pack(side="left", padx=8)
+        tk.Label(header, textvariable=self.status_var, bg=PANEL, fg=MUTED).pack(side="left", padx=8)
+        self._button(header, "版本", self.show_version).pack(side="left", padx=4)
         self._button(header, "选择目录", self.pick_dir).pack(side="left", padx=4)
         self._button(header, "选择文件", self.pick_file).pack(side="left")
 
@@ -299,7 +316,7 @@ class DesktopApp:
         body = tk.PanedWindow(self.root, orient=tk.HORIZONTAL, bg=LINE, sashwidth=6, sashrelief="flat")
         body.grid(row=3, column=0, sticky="nsew")
         left = tk.Frame(body, bg=BG)
-        right = tk.Frame(body, bg="#0d1116")
+        right = tk.Frame(body, bg=PANEL)
         body.add(left, minsize=520)
         body.add(right, minsize=360)
 
@@ -307,7 +324,10 @@ class DesktopApp:
         tools.pack(fill="x")
         self.query_var = tk.StringVar()
         self.query_var.trace_add("write", self._on_search)
-        tk.Entry(tools, textvariable=self.query_var, bg=PANEL, fg=TEXT, insertbackground=TEXT, relief="flat", width=28).pack(side="left", padx=(0, 6), ipady=4)
+        tk.Entry(
+            tools, textvariable=self.query_var, bg=PANEL, fg=TEXT, insertbackground=TEXT,
+            relief="flat", width=28, highlightthickness=1, highlightbackground=LINE, highlightcolor=GREEN,
+        ).pack(side="left", padx=(0, 6), ipady=4)
         self.file_var = tk.StringVar(value="全部文件")
         self.file_box = ttk.Combobox(tools, textvariable=self.file_var, state="readonly", width=28)
         self.file_box["values"] = ("全部文件",)
@@ -326,26 +346,27 @@ class DesktopApp:
         self.table_frame = tk.Frame(left, bg=BG)
         self.table_frame.pack(fill="both", expand=True)
 
-        log_head = tk.Frame(right, bg="#161c24", padx=8, pady=8)
+        log_head = tk.Frame(right, bg=PANEL, padx=8, pady=8, highlightthickness=1, highlightbackground=LINE)
         log_head.pack(fill="x")
-        titles = tk.Frame(log_head, bg="#161c24")
+        titles = tk.Frame(log_head, bg=PANEL)
         titles.pack(side="left", fill="x", expand=True)
         self.log_title = tk.StringVar(value="日志原文")
         self.log_path_var = tk.StringVar(value="点击左侧一条分析结果，打开对应日志并定位到那一行。")
-        tk.Label(titles, textvariable=self.log_title, bg="#161c24", fg=TEXT, anchor="w", font=(self.ui_font[0], 11, "bold")).pack(fill="x")
-        tk.Label(titles, textvariable=self.log_path_var, bg="#161c24", fg=MUTED, anchor="w").pack(fill="x")
+        tk.Label(titles, textvariable=self.log_title, bg=PANEL, fg=TEXT, anchor="w", font=(self.ui_font[0], 11, "bold")).pack(fill="x")
+        tk.Label(titles, textvariable=self.log_path_var, bg=PANEL, fg=MUTED, anchor="w").pack(fill="x")
         self.earlier_btn = self._button(log_head, "更早", lambda: self.extend_log(-200, 0))
         self.later_btn = self._button(log_head, "更晚", lambda: self.extend_log(0, 200))
         self.jump_btn = self._button(log_head, "定位", self.jump_hit)
-        self.open_btn = self._button(log_head, "系统打开", self.system_open, primary=True)
+        self.open_btn = self._button(log_head, "系统打开", self.system_open)
+        self.open_btn.configure(bg="#d5dbe2", activebackground="#c5ced6")
         for button in (self.open_btn, self.jump_btn, self.later_btn, self.earlier_btn):
             button.pack(side="right", padx=3)
         self._set_log_buttons(False)
 
-        log_wrap = tk.Frame(right, bg="#0d1116")
+        log_wrap = tk.Frame(right, bg=PANEL)
         log_wrap.pack(fill="both", expand=True)
         self.log = tk.Text(
-            log_wrap, bg="#0d1116", fg=TEXT, insertbackground=TEXT, relief="flat",
+            log_wrap, bg=PANEL, fg=TEXT, insertbackground=TEXT, relief="flat",
             wrap="none", font=self.mono, padx=8, pady=6,
         )
         ybar = ttk.Scrollbar(log_wrap, orient="vertical", command=self.log.yview)
@@ -356,14 +377,14 @@ class DesktopApp:
         xbar.grid(row=1, column=0, sticky="ew")
         log_wrap.rowconfigure(0, weight=1)
         log_wrap.columnconfigure(0, weight=1)
-        self.log.tag_configure("hit", background=HIT, foreground=AMBER)
-        self.log.tag_configure("muted", foreground="#5d6b7c")
+        self.log.tag_configure("hit", background=HIT, foreground=TEXT)
+        self.log.tag_configure("muted", foreground="#4e5d6e")
         self.log.configure(state="disabled")
 
         brief = tk.Frame(self.root, bg=BG, padx=12)
         brief.grid(row=4, column=0, sticky="ew")
         self._button(brief, "分析说明", self.toggle_brief).pack(side="left", pady=6)
-        self.brief = tk.Text(brief, height=7, bg=PANEL, fg="#c5d0dc", relief="flat", wrap="word", font=self.ui_font)
+        self.brief = tk.Text(brief, height=7, bg=PANEL, fg=TEXT, relief="flat", wrap="word", font=self.ui_font)
         self.brief.configure(state="disabled")
 
     def toggle_brief(self) -> None:
@@ -375,9 +396,9 @@ class DesktopApp:
     def initial_dir(self) -> str:
         if self.summary and self.summary.get("root"):
             return self.summary["root"]
-        if self.log_path.is_dir():
+        if self.log_path is not None and self.log_path.is_dir():
             return str(self.log_path)
-        if self.log_path.parent.exists():
+        if self.log_path is not None and self.log_path.parent.exists():
             return str(self.log_path.parent)
         return str(Path.home())
 
@@ -468,7 +489,7 @@ class DesktopApp:
         for cat, label in PILLS:
             button = self._button(self.pills, f"{label} {count_for(cat, summary):,}", lambda c=cat: self.set_cat(c))
             if cat == self.cat:
-                button.configure(bg="#1c3d32", highlightbackground=GREEN)
+                button.configure(bg="#d9f2e4", fg=TEXT, highlightbackground=GREEN)
             button.pack(side="left", padx=3, pady=2)
         names = ["全部文件"] + [item["name"] for item in summary.get("files") or []]
         current = self.file_var.get()
@@ -726,15 +747,14 @@ def main() -> None:
     install_frozen_excepthook()
     parser = argparse.ArgumentParser(description="Windows 本机窗口分析 CHMC 日志")
     parser.add_argument("--log", default="", help="启动时分析的目录或文件")
-    parser.add_argument("--no-auto", action="store_true", help="启动时不自动分析")
     parser.add_argument("--check", action="store_true", help="解析自检后退出")
     args = parser.parse_args()
-    log_path = Path(args.log).expanduser() if args.log else default_log()
+    chosen = Path(args.log).expanduser() if args.log else None
     if args.check:
-        raise SystemExit(check(log_path))
+        raise SystemExit(check(chosen or default_log()))
     enable_windows_dpi()
     root = tk.Tk()
-    DesktopApp(root, log_path, auto=not args.no_auto)
+    DesktopApp(root, chosen, auto=chosen is not None)
     root.mainloop()
 
 

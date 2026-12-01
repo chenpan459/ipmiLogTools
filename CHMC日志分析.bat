@@ -2,15 +2,15 @@
 chcp 65001 >nul
 cd /d "%~dp0"
 set PYTHONUTF8=1
-if exist "src\dist\CHMC日志分析\CHMC日志分析.exe" (
-  start "" "src\dist\CHMC日志分析\CHMC日志分析.exe"
+if exist "release\CHMC日志分析.exe" (
+  start "" "release\CHMC日志分析.exe"
   exit /b 0
 )
 if exist "src\build\chmc_ops\CHMC日志分析.exe" (
   where py >nul 2>&1 && py -3 "src\win_msg.py" build-stub && pause && exit /b 1
   where python >nul 2>&1 && python "src\win_msg.py" build-stub && pause && exit /b 1
   echo src\build\chmc_ops\CHMC日志分析.exe is an incomplete build file.
-  echo Run build_windows.bat, then run src\dist\CHMC日志分析\CHMC日志分析.exe
+  echo Run build_windows.bat, then run release\CHMC日志分析.exe
   pause
   exit /b 1
 )

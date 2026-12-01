@@ -41,7 +41,7 @@ if errorlevel 1 (
 )
 
 if exist "%~dp0build" rmdir /s /q "%~dp0build"
-if exist "%~dp0dist" rmdir /s /q "%~dp0dist"
+if exist "%~dp0..\release" rmdir /s /q "%~dp0..\release"
 
 %PY% "%~dp0win_msg.py" packaging
 %PY% -m PyInstaller --noconfirm --clean "%~dp0chmc_ops.spec"
@@ -51,7 +51,7 @@ if errorlevel 1 (
   exit /b 1
 )
 
-set "OUT=%~dp0dist\CHMC日志分析"
+set "OUT=%~dp0..\release"
 if not exist "%OUT%\CHMC日志分析.exe" (
   %PY% "%~dp0win_msg.py" no-exe
   echo %OUT%\CHMC日志分析.exe

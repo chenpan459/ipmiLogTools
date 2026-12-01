@@ -1,8 +1,8 @@
 # -*- mode: python ; coding: utf-8 -*-
 """Windows 上由 build_windows.bat 调用。
 
-可运行的程序在 src\\dist\\CHMC日志分析\\。
-src\\build 只是中间目录，里面的 exe 没有 Python 运行库，不能运行。
+可运行的程序在项目目录 release\\CHMC日志分析.exe。
+中间文件放在临时目录，不在 src\\build。
 """
 
 import os
@@ -19,9 +19,9 @@ CONF["workpath"] = str(work)
 CONF["warnfile"] = str(work / f"warn-{CONF['specnm']}.txt")
 CONF["dot-file"] = str(work / f"graph-{CONF['specnm']}.dot")
 CONF["xref-file"] = str(work / f"xref-{CONF['specnm']}.html")
-dist = src / "dist"
-dist.mkdir(parents=True, exist_ok=True)
-CONF["distpath"] = str(dist)
+release_root = src.parent
+release_root.mkdir(parents=True, exist_ok=True)
+CONF["distpath"] = str(release_root)
 
 
 def windows_runtime_binaries():
@@ -93,5 +93,5 @@ coll = COLLECT(
     strip=False,
     upx=False,
     upx_exclude=[],
-    name="CHMC日志分析",
+    name="release",
 )

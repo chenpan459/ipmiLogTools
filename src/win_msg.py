@@ -14,7 +14,7 @@ MESSAGES = {
         "src\\build 里的程序是打包中间文件，没有带上 Python 运行库。\n"
         "直接运行它会提示找不到 python313.dll。\n"
         "请重新双击 build_windows.bat，然后运行：\n"
-        "src\\dist\\CHMC日志分析\\CHMC日志分析.exe"
+        "release\\CHMC日志分析.exe"
     ),
     "no-runtime": "没有找到 Python，也没有已打包的程序。\n请双击 build_windows.bat 生成 exe，然后再双击本文件。",
 }
@@ -28,9 +28,8 @@ def main() -> None:
         print("已生成，请运行这个文件：")
         print(exe)
         print()
-        print("请保留整个文件夹，不要只复制 exe。")
-        print("不要运行 src\\build 里面的程序，那个目录没有 Python 运行库。")
-        print("也可以回到上一级，双击 CHMC日志分析.bat。")
+        print("程序在当前目录的 release 文件夹里。请保留整个 release 文件夹。")
+        print("也可以双击 CHMC日志分析.bat。")
         return
     text = MESSAGES.get(mode)
     if text:
