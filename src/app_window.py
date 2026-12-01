@@ -85,11 +85,14 @@ def read_context(analysis: Analysis, raw_path: str, line: int, start: int, end: 
     if end - start > 2000:
         end = start + 2000
     rows = []
+    more_after = False
     with open(path, "r", encoding="utf-8", errors="replace") as handle:
         for number, text in enumerate(handle, 1):
             if number < start:
                 continue
             if number > end:
+                more_after = True
+                total = max(total, number)
                 break
             rows.append({"n": number, "text": text.rstrip("\n")})
             total = max(total, number)
@@ -100,6 +103,8 @@ def read_context(analysis: Analysis, raw_path: str, line: int, start: int, end: 
         "start": start,
         "end": rows[-1]["n"] if rows else start,
         "total": total,
+        "more_before": start > 1,
+        "more_after": more_after or (total > 0 and (rows[-1]["n"] if rows else start) < total),
         "rows": rows,
     }
 
@@ -276,12 +281,6 @@ class DesktopApp:
 
         log_head = tk.Frame(right, bg=PANEL, padx=8, pady=8, highlightthickness=1, highlightbackground=LINE)
         log_head.pack(fill="x")
-        titles = tk.Frame(log_head, bg=PANEL)
-        titles.pack(side="left", fill="x", expand=True)
-        self.log_title = tk.StringVar(value="日志原文")
-        self.log_path_var = tk.StringVar(value="点击左侧一条分析结果，打开对应日志并定位到那一行。")
-        tk.Label(titles, textvariable=self.log_title, bg=PANEL, fg=TEXT, anchor="w", font=(self.ui_font[0], 11, "bold")).pack(fill="x")
-        tk.Label(titles, textvariable=self.log_path_var, bg=PANEL, fg=MUTED, anchor="w").pack(fill="x")
         self.earlier_btn = self._button(log_head, "更早", lambda: self.extend_log(-200, 0))
         self.later_btn = self._button(log_head, "更晚", lambda: self.extend_log(0, 200))
         self.jump_btn = self._button(log_head, "定位", self.jump_hit)
@@ -291,6 +290,12 @@ class DesktopApp:
         self.folder_btn.configure(bg="#d5dbe2", activebackground="#c5ced6")
         for button in (self.open_btn, self.folder_btn, self.jump_btn, self.later_btn, self.earlier_btn):
             button.pack(side="right", padx=3)
+        titles = tk.Frame(log_head, bg=PANEL)
+        titles.pack(side="left", fill="x", expand=True)
+        self.log_title = tk.StringVar(value="日志原文")
+        self.log_path_var = tk.StringVar(value="点击左侧一条分析结果，打开对应日志并定位到那一行。")
+        tk.Label(titles, textvariable=self.log_title, bg=PANEL, fg=TEXT, anchor="w", font=(self.ui_font[0], 11, "bold")).pack(fill="x")
+        tk.Label(titles, textvariable=self.log_path_var, bg=PANEL, fg=MUTED, anchor="w").pack(fill="x")
         self._set_log_buttons(False)
 
         log_wrap = tk.Frame(right, bg=PANEL)
@@ -617,7 +622,7 @@ class DesktopApp:
             "path": data["path"], "file": data["file"] or file_name, "line": line,
             "start": data["start"], "end": data["end"], "total": data["total"],
         }
-        self._paint_log(data)
+        self._paint_log(data, focus="hit")
 
     def extend_log(self, delta_start: int, delta_end: int) -> None:
         if not self.log_state:
@@ -625,10 +630,18 @@ class DesktopApp:
         _state, _message, _error, analysis = self.engine.snapshot()
         if analysis is None:
             return
+        new_start = self.log_state["start"] + delta_start
+        new_end = self.log_state["end"] + delta_end
+        if new_start < 1:
+            new_start = 1
+        if new_end - new_start > 2000:
+            if delta_start < 0:
+                new_end = new_start + 2000
+            else:
+                new_start = max(1, new_end - 2000)
         try:
             data = read_context(
-                analysis, self.log_state["path"], self.log_state["line"],
-                max(1, self.log_state["start"] + delta_start), self.log_state["end"] + delta_end,
+                analysis, self.log_state["path"], self.log_state["line"], new_start, new_end,
             )
         except Exception as exc:  # noqa: BLE001
             messagebox.showerror("无法打开日志", str(exc))
@@ -636,11 +649,15 @@ class DesktopApp:
         self.log_state["start"] = data["start"]
         self.log_state["end"] = data["end"]
         self.log_state["total"] = data["total"]
-        self._paint_log(data)
+        self._paint_log(data, focus="start" if delta_start < 0 else "end")
 
     def jump_hit(self) -> None:
-        if self.log_state:
-            self.show_log(self.log_state["path"], self.log_state["line"], self.log_state["file"])
+        if not self.log_state:
+            return
+        if self.log.tag_ranges("hit"):
+            self._reveal("hit")
+            return
+        self.show_log(self.log_state["path"], self.log_state["line"], self.log_state["file"])
 
     def system_open(self) -> None:
         if not self.log_state:
@@ -658,12 +675,12 @@ class DesktopApp:
         except Exception as exc:  # noqa: BLE001
             messagebox.showerror("无法打开目录", str(exc))
 
-    def _paint_log(self, data: dict) -> None:
+    def _paint_log(self, data: dict, focus: str = "hit") -> None:
         self.log_title.set(f"{data['file']}:{self.log_state['line']}")
-        self.log_path_var.set(data["path"])
+        self.log_path_var.set(f"显示 {data['start']}–{data['end']} 行 / 共 {data['total']} 行    {data['path']}")
         self._set_log_buttons(True)
-        self.earlier_btn.configure(state="disabled" if data["start"] <= 1 else "normal")
-        self.later_btn.configure(state="disabled" if data["end"] >= data["total"] else "normal")
+        self.earlier_btn.configure(state="normal" if data.get("more_before") else "disabled")
+        self.later_btn.configure(state="normal" if data.get("more_after") else "disabled")
         self.log.configure(state="normal")
         self.log.delete("1.0", "end")
         hit_line = None
@@ -675,8 +692,18 @@ class DesktopApp:
                 hit_line = line_start.split(".")[0]
                 self.log.tag_add("hit", f"{hit_line}.0", f"{hit_line}.end")
         self.log.configure(state="disabled")
-        if hit_line:
-            self.log.see(f"{hit_line}.0")
+        self._reveal(focus if focus != "hit" or hit_line else "start")
+
+    def _reveal(self, focus: str) -> None:
+        if focus == "end":
+            self.log.see("end-1c")
+            return
+        if focus == "start":
+            self.log.see("1.0")
+            return
+        ranges = self.log.tag_ranges("hit")
+        if ranges:
+            self.log.see(ranges[0])
 
     def _set_log_buttons(self, enabled: bool) -> None:
         state = "normal" if enabled else "disabled"
