@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
-"""本机窗口版 CHMC 日志操作分析。
+"""CHMC 日志操作分析，Windows 本机窗口。
 
     python3 src/chmc_ops.py
-    python3 src/chmc_ops.py --log /path/to/ipmi
-    python3 src/chmc_ops.py --log /path/to/chmc.log
-    python3 src/chmc_ops.py --check
+    ./chmc-ops
+
+Windows 双击仓库根目录的 CHMC日志分析.bat。
+在 Windows 上双击 build_windows.bat，生成
+src\\dist\\CHMC日志分析\\CHMC日志分析.exe。整个文件夹要一起保留。
 """
 
 from __future__ import annotations
 
 import argparse
+import ctypes
 import subprocess
 import sys
 import threading
@@ -18,8 +21,6 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from ops_analyze import KEY_CATS, STATE_CATS, Analysis, analyze, query_rows, self_test
-
-DEFAULT_LOG = Path("/home/cp/work2/ipmiLogTools/AnalyzedLog/ipmi")
 
 BG = "#101418"
 PANEL = "#181e26"
@@ -48,6 +49,70 @@ PILLS = [
     ("alert", "告警"),
     ("issue", "异常"),
 ]
+
+
+def enable_windows_dpi() -> None:
+    if sys.platform != "win32":
+        return
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    except Exception:
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            pass
+
+
+def app_dir() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent.parent
+
+
+def default_log() -> Path:
+    start = app_dir()
+    roots = [start, *list(start.parents)[:5], Path.cwd()]
+    seen: set[str] = set()
+    candidates: list[Path] = []
+    for root in roots:
+        try:
+            key = str(root.resolve())
+        except OSError:
+            key = str(root)
+        if key in seen:
+            continue
+        seen.add(key)
+        candidates.append(root / "AnalyzedLog" / "ipmi")
+    candidates.append(Path("/home/cp/work2/ipmiLogTools/AnalyzedLog/ipmi"))
+    for item in candidates:
+        if item.exists():
+            return item
+    return candidates[0]
+
+
+def install_frozen_excepthook() -> None:
+    if not getattr(sys, "frozen", False):
+        return
+    log_path = app_dir() / "error.log"
+
+    def hook(exc_type, exc, tb) -> None:
+        import traceback
+        text = "".join(traceback.format_exception(exc_type, exc, tb))
+        try:
+            log_path.write_text(text, encoding="utf-8")
+        except OSError:
+            pass
+        if not issubclass(exc_type, KeyboardInterrupt):
+            try:
+                messagebox.showerror("CHMC 日志分析", text[-2000:])
+            except Exception:
+                pass
+
+    sys.excepthook = hook
+    if hasattr(threading, "excepthook"):
+        def thread_hook(args) -> None:
+            hook(args.exc_type, args.exc_value, args.exc_traceback)
+        threading.excepthook = thread_hook
 
 
 def count_for(cat: str, summary: dict) -> int:
@@ -79,8 +144,8 @@ def read_context(analysis: Analysis, raw_path: str, line: int, start: int, end: 
     if end - start > 2000:
         end = start + 2000
     rows = []
-    with open(path, "r", encoding="utf-8", errors="replace") as fh:
-        for number, text in enumerate(fh, 1):
+    with open(path, "r", encoding="utf-8", errors="replace") as handle:
+        for number, text in enumerate(handle, 1):
             if number < start:
                 continue
             if number > end:
@@ -99,8 +164,13 @@ def read_context(analysis: Analysis, raw_path: str, line: int, start: int, end: 
 
 
 def open_external(path: str) -> None:
+    if sys.platform == "win32":
+        os_start = getattr(__import__("os"), "startfile")
+        os_start(path)
+        return
+    command = ["open", path] if sys.platform == "darwin" else ["xdg-open", path]
     subprocess.Popen(
-        ["xdg-open", path],
+        command,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -143,7 +213,7 @@ class Analyzer:
                 self.state = "ready"
                 self.message = f"分析完成，用时 {result.elapsed:.1f} 秒"
                 self.error = ""
-        except Exception as exc:  # noqa: BLE001 - show the message in the window
+        except Exception as exc:  # noqa: BLE001 - shown in the window
             with self.lock:
                 if self.job != job:
                     return
@@ -167,18 +237,18 @@ class DesktopApp:
         self.offset = 0
         self.limit = 100
         self.total = 0
-        self.rows: list[dict] = []
         self.row_by_iid: dict[str, dict] = {}
         self.log_state: dict | None = None
         self._search_job: str | None = None
         self.tree: ttk.Treeview | None = None
-        self.card_buttons: list[tk.Button] = []
-        self.pill_buttons: list[tk.Button] = []
+        self.ui_font = ("Microsoft YaHei UI", 10) if sys.platform == "win32" else ("TkDefaultFont", 10)
+        self.mono = ("Consolas", 10) if sys.platform == "win32" else ("TkFixedFont", 10)
 
         root.title("CHMC 日志操作分析")
         root.geometry("1280x820")
         root.minsize(960, 640)
         root.configure(bg=BG)
+        root.option_add("*Font", self.ui_font)
         self._style()
         self._build()
         if auto and log_path.exists():
@@ -190,9 +260,9 @@ class DesktopApp:
     def _style(self) -> None:
         style = ttk.Style()
         style.theme_use("clam")
-        style.configure(".", background=BG, foreground=TEXT, bordercolor=LINE)
-        style.configure("Treeview", background=PANEL, fieldbackground=PANEL, foreground=TEXT, rowheight=28, borderwidth=0)
-        style.configure("Treeview.Heading", background="#1a212b", foreground=MUTED, relief="flat")
+        style.configure(".", background=BG, foreground=TEXT, bordercolor=LINE, font=self.ui_font)
+        style.configure("Treeview", background=PANEL, fieldbackground=PANEL, foreground=TEXT, rowheight=28, borderwidth=0, font=self.ui_font)
+        style.configure("Treeview.Heading", background="#1a212b", foreground=MUTED, relief="flat", font=self.ui_font)
         style.map("Treeview", background=[("selected", "#243246")], foreground=[("selected", TEXT)])
         style.configure("TCombobox", fieldbackground=PANEL, background=PANEL2, foreground=TEXT, arrowcolor=TEXT)
         style.configure("Vertical.TScrollbar", background=PANEL2, troughcolor=BG, bordercolor=BG, arrowcolor=TEXT)
@@ -200,13 +270,12 @@ class DesktopApp:
 
     def _button(self, parent, text, command, primary=False) -> tk.Button:
         bg = "#1c6b4a" if primary else PANEL2
-        button = tk.Button(
-            parent, text=text, command=command, bg=bg, fg=TEXT,
+        return tk.Button(
+            parent, text=text, command=command, bg=bg, fg=TEXT, font=self.ui_font,
             activebackground="#2f8d62" if primary else "#2a3340",
             activeforeground=TEXT, relief="flat", bd=0, padx=12, pady=6,
             highlightthickness=1, highlightbackground=LINE, highlightcolor=GREEN,
         )
-        return button
 
     def _build(self) -> None:
         self.root.columnconfigure(0, weight=1)
@@ -214,7 +283,7 @@ class DesktopApp:
 
         header = tk.Frame(self.root, bg="#141a21", padx=12, pady=10)
         header.grid(row=0, column=0, sticky="ew")
-        tk.Label(header, text="CHMC 日志操作分析", bg="#141a21", fg=GREEN, font=("TkDefaultFont", 13, "bold")).pack(side="left")
+        tk.Label(header, text="CHMC 日志操作分析", bg="#141a21", fg=GREEN, font=(self.ui_font[0], 13, "bold")).pack(side="left")
         self.path_var = tk.StringVar()
         tk.Label(header, textvariable=self.path_var, bg="#141a21", fg=MUTED, anchor="w").pack(side="left", fill="x", expand=True, padx=12)
         self.status_var = tk.StringVar(value="")
@@ -229,7 +298,6 @@ class DesktopApp:
 
         body = tk.PanedWindow(self.root, orient=tk.HORIZONTAL, bg=LINE, sashwidth=6, sashrelief="flat")
         body.grid(row=3, column=0, sticky="nsew")
-
         left = tk.Frame(body, bg=BG)
         right = tk.Frame(body, bg="#0d1116")
         body.add(left, minsize=520)
@@ -239,8 +307,7 @@ class DesktopApp:
         tools.pack(fill="x")
         self.query_var = tk.StringVar()
         self.query_var.trace_add("write", self._on_search)
-        search = tk.Entry(tools, textvariable=self.query_var, bg=PANEL, fg=TEXT, insertbackground=TEXT, relief="flat", width=28)
-        search.pack(side="left", padx=(0, 6), ipady=4)
+        tk.Entry(tools, textvariable=self.query_var, bg=PANEL, fg=TEXT, insertbackground=TEXT, relief="flat", width=28).pack(side="left", padx=(0, 6), ipady=4)
         self.file_var = tk.StringVar(value="全部文件")
         self.file_box = ttk.Combobox(tools, textvariable=self.file_var, state="readonly", width=28)
         self.file_box["values"] = ("全部文件",)
@@ -251,16 +318,13 @@ class DesktopApp:
         order.pack(side="left", padx=4)
         order.bind("<<ComboboxSelected>>", lambda _e: self.reload(reset=True))
         self.detail_btn = self._button(tools, "展开明细", self.toggle_detail)
-        self.detail_btn.pack(side="left", padx=4)
-        self.detail_btn.pack_forget()
         self.pager_var = tk.StringVar(value="")
         tk.Label(tools, textvariable=self.pager_var, bg=BG, fg=MUTED).pack(side="left", padx=6)
         self._button(tools, "上一页", self.prev_page).pack(side="left", padx=2)
         self._button(tools, "下一页", self.next_page).pack(side="left")
 
-        table_wrap = tk.Frame(left, bg=BG)
-        table_wrap.pack(fill="both", expand=True)
-        self.table_frame = table_wrap
+        self.table_frame = tk.Frame(left, bg=BG)
+        self.table_frame.pack(fill="both", expand=True)
 
         log_head = tk.Frame(right, bg="#161c24", padx=8, pady=8)
         log_head.pack(fill="x")
@@ -268,7 +332,7 @@ class DesktopApp:
         titles.pack(side="left", fill="x", expand=True)
         self.log_title = tk.StringVar(value="日志原文")
         self.log_path_var = tk.StringVar(value="点击左侧一条分析结果，打开对应日志并定位到那一行。")
-        tk.Label(titles, textvariable=self.log_title, bg="#161c24", fg=TEXT, anchor="w", font=("TkDefaultFont", 11, "bold")).pack(fill="x")
+        tk.Label(titles, textvariable=self.log_title, bg="#161c24", fg=TEXT, anchor="w", font=(self.ui_font[0], 11, "bold")).pack(fill="x")
         tk.Label(titles, textvariable=self.log_path_var, bg="#161c24", fg=MUTED, anchor="w").pack(fill="x")
         self.earlier_btn = self._button(log_head, "更早", lambda: self.extend_log(-200, 0))
         self.later_btn = self._button(log_head, "更晚", lambda: self.extend_log(0, 200))
@@ -282,7 +346,7 @@ class DesktopApp:
         log_wrap.pack(fill="both", expand=True)
         self.log = tk.Text(
             log_wrap, bg="#0d1116", fg=TEXT, insertbackground=TEXT, relief="flat",
-            wrap="none", font=("TkFixedFont", 10), padx=8, pady=6,
+            wrap="none", font=self.mono, padx=8, pady=6,
         )
         ybar = ttk.Scrollbar(log_wrap, orient="vertical", command=self.log.yview)
         xbar = ttk.Scrollbar(log_wrap, orient="horizontal", command=self.log.xview)
@@ -298,9 +362,8 @@ class DesktopApp:
 
         brief = tk.Frame(self.root, bg=BG, padx=12)
         brief.grid(row=4, column=0, sticky="ew")
-        self.brief_open = tk.BooleanVar(value=False)
         self._button(brief, "分析说明", self.toggle_brief).pack(side="left", pady=6)
-        self.brief = tk.Text(brief, height=7, bg=PANEL, fg="#c5d0dc", relief="flat", wrap="word", font=("TkDefaultFont", 10))
+        self.brief = tk.Text(brief, height=7, bg=PANEL, fg="#c5d0dc", relief="flat", wrap="word", font=self.ui_font)
         self.brief.configure(state="disabled")
 
     def toggle_brief(self) -> None:
@@ -309,15 +372,26 @@ class DesktopApp:
         else:
             self.brief.pack(side="left", fill="x", expand=True, padx=8, pady=6)
 
+    def initial_dir(self) -> str:
+        if self.summary and self.summary.get("root"):
+            return self.summary["root"]
+        if self.log_path.is_dir():
+            return str(self.log_path)
+        if self.log_path.parent.exists():
+            return str(self.log_path.parent)
+        return str(Path.home())
+
     def pick_dir(self) -> None:
-        initial = self.summary["root"] if self.summary else str(self.log_path if self.log_path.is_dir() else self.log_path.parent)
-        chosen = filedialog.askdirectory(title="选择日志目录", initialdir=initial or "/")
+        chosen = filedialog.askdirectory(title="选择日志目录", initialdir=self.initial_dir())
         if chosen:
             self.analyze(chosen)
 
     def pick_file(self) -> None:
-        initial = self.summary["root"] if self.summary else str(self.log_path if self.log_path.is_dir() else self.log_path.parent)
-        chosen = filedialog.askopenfilename(title="选择日志文件", initialdir=initial or "/")
+        chosen = filedialog.askopenfilename(
+            title="选择日志文件",
+            initialdir=self.initial_dir(),
+            filetypes=[("日志", "*.log *.log.* *"), ("全部文件", "*.*")],
+        )
         if chosen:
             self.analyze(chosen)
 
@@ -333,7 +407,7 @@ class DesktopApp:
         self.root.after(200, self._poll)
 
     def _poll(self) -> None:
-        state, message, error, analysis = self.engine.snapshot()
+        state, message, error, _analysis = self.engine.snapshot()
         if state == "running":
             self.status_var.set(message)
             self.root.after(200, self._poll)
@@ -342,7 +416,10 @@ class DesktopApp:
             self.status_var.set(error or "分析失败")
             messagebox.showerror("分析失败", error or "分析失败")
             return
-        if state == "ready" and analysis is not None:
+        if state == "ready":
+            _state, _message, _error, analysis = self.engine.snapshot()
+            if analysis is None:
+                return
             self.summary = {
                 "mode": analysis.mode,
                 "root": analysis.root,
@@ -365,11 +442,14 @@ class DesktopApp:
     def _render_summary(self) -> None:
         summary = self.summary or {}
         mode = "单文件" if summary.get("mode") == "file" else "目录"
-        self.path_var.set(f"{mode}  {summary.get('root', '')}  {summary.get('start') or '—'} 至 {summary.get('end') or '—'}")
+        shown = summary.get("root", "")
+        files = summary.get("files") or []
+        if summary.get("mode") == "file" and files:
+            shown = files[0]["path"]
+        self.path_var.set(f"{mode}  {shown}  {summary.get('start') or '—'} 至 {summary.get('end') or '—'}")
         self.status_var.set(f"{summary.get('file_count', 0)} 个文件 · {summary.get('line_count', 0):,} 行 · {summary.get('elapsed', 0)} 秒")
         for child in self.cards.winfo_children():
             child.destroy()
-        self.card_buttons.clear()
         stats = summary.get("stats") or {}
         levels = summary.get("levels") or {}
         cards = [
@@ -382,18 +462,14 @@ class DesktopApp:
             ("issue", "错误", levels.get("E", 0)),
         ]
         for cat, label, value in cards:
-            button = self._button(self.cards, f"{value:,}\n{label}", lambda c=cat: self.set_cat(c))
-            button.pack(side="left", padx=4)
-            self.card_buttons.append(button)
+            self._button(self.cards, f"{value:,}  {label}", lambda c=cat: self.set_cat(c)).pack(side="left", padx=4)
         for child in self.pills.winfo_children():
             child.destroy()
-        self.pill_buttons.clear()
         for cat, label in PILLS:
             button = self._button(self.pills, f"{label} {count_for(cat, summary):,}", lambda c=cat: self.set_cat(c))
             if cat == self.cat:
                 button.configure(bg="#1c3d32", highlightbackground=GREEN)
             button.pack(side="left", padx=3, pady=2)
-            self.pill_buttons.append(button)
         names = ["全部文件"] + [item["name"] for item in summary.get("files") or []]
         current = self.file_var.get()
         self.file_box["values"] = names
@@ -440,11 +516,10 @@ class DesktopApp:
         _state, _message, _error, analysis = self.engine.snapshot()
         if analysis is None:
             return
-        show_detail = self.cat in ("alert", "issue")
-        if show_detail:
+        if self.cat in ("alert", "issue"):
             self.detail_btn.configure(text="展开明细" if self.group else "回到汇总")
             if not self.detail_btn.winfo_ismapped():
-                self.detail_btn.pack(side="left", padx=4)
+                self.detail_btn.pack(side="left", padx=4, before=self.file_box)
         elif self.detail_btn.winfo_ismapped():
             self.detail_btn.pack_forget()
         if self.group and self.cat == "alert":
@@ -489,11 +564,11 @@ class DesktopApp:
         self._show_rows(
             ("时间", "级", "操作", "对象", "结果", "位置"),
             [
-                (row["ts"], row["level"], row["title"], row.get("target") or "", row.get("result") or "", f"{row['file']}:{row['line']}")
+                (row["ts"], row["level"], f"{row['title']}    {row.get('func') or ''}", row.get("target") or "",
+                 row.get("result") or "", f"{row['file']}:{row['line']}")
                 for row in data["rows"]
             ],
             data["rows"],
-            func_as_sub=True,
         )
         if not data["rows"] and self.summary and not self.summary.get("event_count"):
             self.status_var.set("没有抽出控制、告警或状态变化。周期日志写在分析说明里。")
@@ -516,11 +591,11 @@ class DesktopApp:
             self.tree = None
         self.row_by_iid.clear()
 
-    def _show_rows(self, columns: tuple[str, ...], values: list[tuple], rows: list[dict], func_as_sub: bool = False) -> None:
+    def _show_rows(self, columns: tuple[str, ...], values: list[tuple], rows: list[dict]) -> None:
         self._clear_tree()
         tree = ttk.Treeview(self.table_frame, columns=columns, show="headings", selectmode="browse")
         for name in columns:
-            width = 320 if name in ("操作", "代表原文") else 150 if name in ("时间", "位置", "对象") else 80
+            width = 360 if name in ("操作", "代表原文") else 160 if name in ("时间", "位置", "对象") else 80
             tree.heading(name, text=name)
             tree.column(name, width=width, minwidth=60, stretch=name in ("操作", "代表原文", "对象"))
         tree.tag_configure("E", foreground=RED)
@@ -536,14 +611,10 @@ class DesktopApp:
         self.table_frame.rowconfigure(0, weight=1)
         self.table_frame.columnconfigure(0, weight=1)
         self.tree = tree
-        self.rows = rows
         for index, (row, value) in enumerate(zip(rows, values)):
-            shown = list(value)
-            if func_as_sub and row.get("func"):
-                shown[2] = f"{row['title']}    {row['func']}"
             iid = str(index)
-            level = row.get("level") or ""
-            tree.insert("", "end", iid=iid, values=shown, tags=(level,) if level in "EWDI" else ())
+            level = str(row.get("level") or "")
+            tree.insert("", "end", iid=iid, values=value, tags=(level,) if level in "EWDI" else ())
             self.row_by_iid[iid] = row
         tree.bind("<<TreeviewSelect>>", self._on_select)
 
@@ -554,9 +625,8 @@ class DesktopApp:
         if not selected:
             return
         row = self.row_by_iid.get(selected[0])
-        if not row:
-            return
-        self.show_log(row["path"], int(row["line"]), row.get("file") or "")
+        if row:
+            self.show_log(row["path"], int(row["line"]), row.get("file") or "")
 
     def show_log(self, path: str, line: int, file_name: str) -> None:
         _state, _message, _error, analysis = self.engine.snapshot()
@@ -567,7 +637,10 @@ class DesktopApp:
         except Exception as exc:  # noqa: BLE001
             messagebox.showerror("无法打开日志", str(exc))
             return
-        self.log_state = {"path": data["path"], "file": data["file"] or file_name, "line": line, "start": data["start"], "end": data["end"], "total": data["total"]}
+        self.log_state = {
+            "path": data["path"], "file": data["file"] or file_name, "line": line,
+            "start": data["start"], "end": data["end"], "total": data["total"],
+        }
         self._paint_log(data)
 
     def extend_log(self, delta_start: int, delta_end: int) -> None:
@@ -576,10 +649,11 @@ class DesktopApp:
         _state, _message, _error, analysis = self.engine.snapshot()
         if analysis is None:
             return
-        start = max(1, self.log_state["start"] + delta_start)
-        end = self.log_state["end"] + delta_end
         try:
-            data = read_context(analysis, self.log_state["path"], self.log_state["line"], start, end)
+            data = read_context(
+                analysis, self.log_state["path"], self.log_state["line"],
+                max(1, self.log_state["start"] + delta_start), self.log_state["end"] + delta_end,
+            )
         except Exception as exc:  # noqa: BLE001
             messagebox.showerror("无法打开日志", str(exc))
             return
@@ -633,7 +707,12 @@ def check(log_path: Path) -> int:
     for line in result.brief:
         print(line)
     print(f"events={len(result.events)} issues={len(result.issues)} elapsed={result.elapsed:.1f}s")
-    if log_path.is_dir() and log_path.resolve() == DEFAULT_LOG.resolve():
+    expected = Path("/home/cp/work2/ipmiLogTools/AnalyzedLog/ipmi")
+    try:
+        same = log_path.is_dir() and log_path.resolve() == expected.resolve()
+    except OSError:
+        same = False
+    if same:
         if result.line_count != 1_735_844 or result.levels.get("E") != 1:
             print(f"unexpected totals lines={result.line_count} levels={result.levels}", file=sys.stderr)
             return 1
@@ -644,18 +723,23 @@ def check(log_path: Path) -> int:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="本机窗口分析 CHMC 日志操作，并打开对应日志")
-    parser.add_argument("--log", default=str(DEFAULT_LOG), help="启动时分析的目录或文件")
+    install_frozen_excepthook()
+    parser = argparse.ArgumentParser(description="Windows 本机窗口分析 CHMC 日志")
+    parser.add_argument("--log", default="", help="启动时分析的目录或文件")
     parser.add_argument("--no-auto", action="store_true", help="启动时不自动分析")
     parser.add_argument("--check", action="store_true", help="解析自检后退出")
     args = parser.parse_args()
-    log_path = Path(args.log).expanduser()
+    log_path = Path(args.log).expanduser() if args.log else default_log()
     if args.check:
         raise SystemExit(check(log_path))
+    enable_windows_dpi()
     root = tk.Tk()
     DesktopApp(root, log_path, auto=not args.no_auto)
     root.mainloop()
 
 
 if __name__ == "__main__":
+    import multiprocessing
+
+    multiprocessing.freeze_support()
     main()
