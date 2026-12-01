@@ -32,6 +32,7 @@ PILLS = [
     ("led", "定位灯"),
     ("emu", "编码卡"),
     ("fru", "FRU执行"),
+    ("fru_read", "FRU读取"),
     ("as", "主备"),
     ("link", "链路"),
     ("process", "进程"),
@@ -42,6 +43,17 @@ PILLS = [
     ("issue", "异常"),
 ]
 
+def _action_text(title: str, target: str) -> str:
+    """操作列只留动作。槽位已经在对象列，不再重复。"""
+    text = title.strip()
+    slot = target.strip()
+    if slot and slot in text:
+        text = text.replace(slot, "", 1)
+        text = text.replace("：，", "：").replace("： ", "：")
+        text = " ".join(text.split()).strip(" ：:，,")
+    return text or title
+
+
 def count_for(cat: str, summary: dict) -> int:
     counts = summary.get("counts") or {}
     if cat == "key":
@@ -51,7 +63,9 @@ def count_for(cat: str, summary: dict) -> int:
     if cat == "issue":
         return summary.get("issue_count") or 0
     if cat == "alert":
-        return counts.get("alert", 0)
+        return summary.get("alert_group_count") or 0
+    if cat == "fru_read":
+        return summary.get("fru_read_group_count") or 0
     return counts.get(cat, 0)
 
 
@@ -380,6 +394,8 @@ class DesktopApp:
                 "files": analysis.files,
                 "event_count": len(analysis.events),
                 "issue_count": len(analysis.issues),
+                "alert_group_count": len(analysis.alert_groups),
+                "fru_read_group_count": len(analysis.fru_read_groups),
             }
             self._render_summary()
             self.reload(reset=True)
@@ -401,8 +417,8 @@ class DesktopApp:
             ("power", "电源控制", summary.get("counts", {}).get("power", 0)),
             ("led", "定位灯", stats.get("led_off", 0) + stats.get("led_flash", 0) + stats.get("led_other", 0)),
             ("emu", "编码卡", stats.get("emu", 0)),
-            ("alert", "告警触发", stats.get("alert_raise", 0)),
-            ("alert", "告警清除", stats.get("alert_clear", 0)),
+            ("fru_read", "FRU读取", summary.get("fru_read_group_count") or 0),
+            ("alert", "告警", summary.get("alert_group_count") or 0),
             ("issue", "警告", levels.get("W", 0)),
             ("issue", "错误", levels.get("E", 0)),
         ]
@@ -427,7 +443,7 @@ class DesktopApp:
 
     def set_cat(self, cat: str) -> None:
         self.cat = cat
-        self.group = cat in ("alert", "issue")
+        self.group = cat in ("alert", "issue", "fru_read")
         self.offset = 0
         if self.summary:
             self._render_summary()
@@ -461,7 +477,7 @@ class DesktopApp:
         _state, _message, _error, analysis = self.engine.snapshot()
         if analysis is None:
             return
-        if self.cat in ("alert", "issue"):
+        if self.cat in ("alert", "issue", "fru_read"):
             self.detail_btn.configure(text="展开明细" if self.group else "回到汇总")
             if not self.detail_btn.winfo_ismapped():
                 self.detail_btn.pack(side="left", padx=4, before=self.file_box)
@@ -477,6 +493,21 @@ class DesktopApp:
                     (row["target"], row["alert_id"], f"{row['raise']:,}", f"{row['clear']:,}",
                      row.get("last_val") or "", row.get("last_action") or "", row.get("ts") or "",
                      f"{row['file']}:{row['line']}")
+                    for row in rows
+                ],
+                rows,
+            )
+            return
+        if self.group and self.cat == "fru_read":
+            rows = self._filter_groups(analysis.fru_read_groups)
+            self.total = len(rows)
+            self.pager_var.set(f"{len(rows):,} 组")
+            self._show_rows(
+                ("槽位", "失败", "读成", "最近结果", "时间", "位置"),
+                [
+                    (row["target"], f"{row['fail']:,}", f"{row['ok']:,}",
+                     row.get("reason") or row.get("last_action") or "",
+                     row.get("ts") or "", f"{row['file']}:{row['line']}")
                     for row in rows
                 ],
                 rows,
@@ -509,7 +540,7 @@ class DesktopApp:
         self._show_rows(
             ("时间", "级", "操作", "对象", "结果", "位置"),
             [
-                (row["ts"], row["level"], f"{row['title']}    {row.get('func') or ''}", row.get("target") or "",
+                (row["ts"], row["level"], _action_text(row.get("title") or "", row.get("target") or ""), row.get("target") or "",
                  row.get("result") or "", f"{row['file']}:{row['line']}")
                 for row in data["rows"]
             ],

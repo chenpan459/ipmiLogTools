@@ -12,7 +12,16 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
 
-from log_classify import CAT_LABEL, KEY_CATS, PERIODIC, SIG_HEX, SIG_NUM, STATE_CATS, classify
+from log_classify import (
+    CAT_LABEL,
+    CHASSIS_DMS_MAP,
+    KEY_CATS,
+    PERIODIC,
+    SIG_HEX,
+    SIG_NUM,
+    STATE_CATS,
+    classify,
+)
 
 MONTHS = {
     "Jan": 1, "Feb": 2, "Mar": 3, "Apr": 4, "May": 5, "Jun": 6,
@@ -55,6 +64,7 @@ class Analysis:
     stats: dict = field(default_factory=dict)
     brief: list[str] = field(default_factory=list)
     alert_groups: list[dict] = field(default_factory=list)
+    fru_read_groups: list[dict] = field(default_factory=list)
     issue_groups: list[dict] = field(default_factory=list)
     elapsed: float = 0.0
     allowed: set[str] = field(default_factory=set)
@@ -191,11 +201,14 @@ def analyze(path: str | Path, today: date | None = None, progress=None) -> Analy
     clock = YearClock(base_year)
 
     analysis = Analysis(mode=mode, root=root, skipped=skipped)
+    dms_to_phy: dict[int, int] = {}
+    phy_to_dms: dict[int, int] = {}
     counts: Counter[str] = Counter()
     stats: Counter[str] = Counter()
     levels: Counter[str] = Counter()
     periodic: Counter[str] = Counter()
     alert_acc: dict[tuple[str, str], dict] = {}
+    fru_read_acc: dict[str, dict] = {}
     issue_acc: dict[str, dict] = {}
     first_error: dict | None = None
 
@@ -232,6 +245,13 @@ def analyze(path: str | Path, today: date | None = None, progress=None) -> Analy
                     }
                 for spec in classify(func, level, msg):
                     extra = spec.get("extra") or {}
+                    if spec.get("stat") == "chassis":
+                        pairs = CHASSIS_DMS_MAP.get(str(extra.get("model") or "")) or ()
+                        dms_to_phy = {src: dst for src, dst in pairs}
+                        phy_to_dms = {dst: src for src, dst in pairs}
+                    elif dms_to_phy:
+                        spec["title"] = _with_dms_slot(spec["title"], dms_to_phy, phy_to_dms)
+                        spec["target"] = _with_dms_slot(spec["target"], dms_to_phy, phy_to_dms)
                     event = {
                         "ts": ts,
                         "level": level,
@@ -280,6 +300,36 @@ def analyze(path: str | Path, today: date | None = None, progress=None) -> Analy
                         group["file"] = edge.name
                         group["line"] = lineno
                         group["path"] = str(edge.path)
+                        group["title"] = spec["title"]
+                    if spec["cat"] == "fru_read":
+                        key = spec["target"]
+                        group = fru_read_acc.get(key)
+                        if group is None:
+                            group = {
+                                "target": spec["target"],
+                                "fail": 0,
+                                "ok": 0,
+                                "reason": "",
+                                "last_action": "",
+                                "ts": ts,
+                                "file": edge.name,
+                                "line": lineno,
+                                "path": str(edge.path),
+                                "func": func,
+                                "title": spec["title"],
+                            }
+                            fru_read_acc[key] = group
+                        if extra.get("outcome") == "ok":
+                            group["ok"] += 1
+                        else:
+                            group["fail"] += 1
+                        group["reason"] = extra.get("reason") or spec["result"]
+                        group["last_action"] = spec["result"]
+                        group["ts"] = ts
+                        group["file"] = edge.name
+                        group["line"] = lineno
+                        group["path"] = str(edge.path)
+                        group["func"] = func
                         group["title"] = spec["title"]
                 if level in ("W", "E"):
                     issue = {
@@ -338,6 +388,7 @@ def analyze(path: str | Path, today: date | None = None, progress=None) -> Analy
         key=lambda g: (g["raise"] + g["clear"], g["target"]),
         reverse=True,
     )
+    analysis.fru_read_groups = sorted(fru_read_acc.values(), key=lambda g: _slot_num(g["target"]))
     analysis.issue_groups = sorted(issue_acc.values(), key=lambda g: (g["level"] != "E", -g["count"]))
     if analysis.files:
         started_at = next((f["start"] for f in analysis.files if f["start"]), "")
@@ -374,13 +425,31 @@ def _brief(analysis: Analysis, first_error: dict | None) -> list[str]:
         )
     if s.get("emu"):
         lines.append(f"编码卡控制下发 {s.get('emu', 0):,} 次。")
-    if c.get("alert") or c.get("threshold"):
-        lines.append(
-            f"告警上报 {s.get('alert_raise', 0) + s.get('alert_clear', 0):,} 次"
-            f"（触发 {s.get('alert_raise', 0):,}，清除 {s.get('alert_clear', 0):,}），"
-            f"板卡功耗告警 {s.get('pwr_alert_raise', 0) + s.get('pwr_alert_clear', 0):,} 次，"
-            f"阈值设置 {s.get('threshold', 0):,} 次。"
-        )
+    chassis = []
+    for event in analysis.events:
+        if event.get("cat") == "process" and str(event.get("title", "")).startswith("识别机箱"):
+            if event["title"] not in chassis:
+                chassis.append(event["title"])
+    if chassis:
+        lines.append("机箱：" + "；".join(chassis) + "。")
+    if analysis.fru_read_groups:
+        bits = [
+            f"{g['target']} 失败 {g['fail']:,} 次、读成 {g['ok']:,} 次"
+            for g in analysis.fru_read_groups
+        ]
+        lines.append("FRU 读取按槽位汇总：" + "；".join(bits) + "。")
+    if analysis.alert_groups or c.get("threshold"):
+        parts = []
+        if analysis.alert_groups:
+            parts.append(
+                f"告警 {len(analysis.alert_groups):,} 组"
+                f"（同一对象、同一告警号算一组；"
+                f"上报触发 {s.get('alert_raise', 0):,} 次、清除 {s.get('alert_clear', 0):,} 次，"
+                f"板卡功耗告警 {s.get('pwr_alert_raise', 0) + s.get('pwr_alert_clear', 0):,} 次）"
+            )
+        if c.get("threshold"):
+            parts.append(f"阈值设置 {c.get('threshold', 0):,} 次")
+        lines.append("，".join(parts) + "。")
     link_bits = []
     if s.get("as_change"):
         link_bits.append(f"主备状态变化 {s['as_change']:,} 次")
@@ -420,6 +489,36 @@ def _brief(analysis: Analysis, first_error: dict | None) -> list[str]:
     if analysis.skipped:
         lines.append("已跳过疑似二进制文件：" + "、".join(analysis.skipped))
     return lines
+
+
+def _with_dms_slot(text: str, dms_to_phy: dict[int, int], phy_to_dms: dict[int, int]) -> str:
+    """6U4 上，命令里的机箱槽位是 DMS 槽位，slot# 是机箱物理槽位。"""
+    if not text or not dms_to_phy:
+        return text
+
+    def command_slot(match: re.Match) -> str:
+        number = int(match.group(1))
+        physical = dms_to_phy.get(number)
+        if physical is None:
+            return match.group(0)
+        return f"DMS{number}→机箱{physical}"
+
+    def fru_slot(match: re.Match) -> str:
+        number = int(match.group(1))
+        dms = phy_to_dms.get(number)
+        if dms is None:
+            return match.group(0)
+        return f"FRU{number}←DMS{dms}"
+
+    text = re.sub(r"机箱槽位 (\d+)", command_slot, text)
+    text = re.sub(r"FRU槽位 (\d+)", fru_slot, text)
+    text = re.sub(r"DMS(\d+)→机箱(\d+) → FRU\2←DMS\1", r"DMS\1→机箱\2", text)
+    return re.sub(r"DMS(\d+)→机箱(\d+) / FRU\2←DMS\1", r"DMS\1→机箱\2", text)
+
+
+def _slot_num(target: str) -> int:
+    match = re.search(r"(\d+)", target or "")
+    return int(match.group(1)) if match else 0
 
 
 def _match_q(row: dict, q: str) -> bool:
@@ -476,6 +575,7 @@ def summary_dict(analysis: Analysis) -> dict:
         "event_count": len(analysis.events),
         "issue_count": len(analysis.issues),
         "alert_group_count": len(analysis.alert_groups),
+        "fru_read_group_count": len(analysis.fru_read_groups),
         "issue_group_count": len(analysis.issue_groups),
     }
 
@@ -487,8 +587,20 @@ def self_test() -> None:
         ("handle_ctrl_locate_led", "I", "ctrl locate led, slot: 3, action: 0", "定位灯关闭"),
         ("handle_encoding_card_ctrl", "I", "encoding_card_ctrl chassis slot: 3 -> real 5, type: 4", "FRU槽位 5"),
         ("brd_fru_ctrl", "W", "slot#1 (S6) fru ctrl <bc wakeup> rejected: 1102ms since last <bc wakeup> (min 5000)", "被拒绝"),
+        ("bmc_fru_cache", "E", "slot#8 (S255) Unknown header version 0x0f", "FRU槽位 8 读取失败"),
+        ("bmc_fru_read", "D", "slot#8 (S255) request: offs=0, cnt=8", None),
+        ("bmc_fru_read_failed", "W", "dm-fru#8 read failed, retry in 3000ms", None),
+        ("brd_fru_poll", "W", "slot#7 (S255) fru read timeout", "FRU槽位 7 读取超时"),
+        ("brd_fru_decode", "E", "slot#7 (S1) FRU product area parse failed", "产品区解析失败"),
+        ("brd_fru_print", "I", "slot#7 (S255) FRU size: 80", "FRU槽位 7 读取完成"),
+        ("brd_fru_print", "I", " product: BC-I3-13100-M128-D2T-B", None),
         ("brd_fru_ctrl", "I", "slot#3 (S10) already at <bc wakeup> target (S10), skip fru ctrl", "跳过"),
         ("brd_power_state_change", "I", "slot#7 (S0) power state -> on", "上电"),
+        ("pwr_ctrl_check", "I", "slot#3 (S0) <bc wakeup> done", "FRU槽位 3 唤醒完成"),
+        ("pwr_ctrl_check", "W", "slot#3 (S10) <bc on> timeout, query power state: retry 6", "FRU槽位 3 上电超时，第 6 次查询电源"),
+        ("pwr_ctrl_check", "W", "slot#3 (S10) <bc on> failed after retry", "FRU槽位 3 上电重试后失败"),
+        ("pwr_ctrl_check", "W", "slot#3 (S5) <bc on> boot failed", "FRU槽位 3 上电启动失败"),
+        ("pwr_ctrl_check", "I", "slot#1 (S11) <all reset> done", "FRU槽位 1 全部复位完成"),
         ("dm_send_alert", "I", "dm-fan#3 send alert id=3002 val=5780 clear=0", "触发"),
         ("dm_send_alert", "I", "dm-fan#3 send alert id=3002 val=0 clear=1", "清除"),
         ("wsc_rsp_cb", "W", "dms server disconnected, reason: 75, ws state: f, do clean", "reason 75"),
@@ -501,6 +613,8 @@ def self_test() -> None:
         ("as_state_change", "I", "as -> STANDBY, cause: dms lost, restart chmc process", "备用"),
         ("handle_as_switch", "I", "recv AS_SWITCH rsp, agree to: 0", None),
         ("psu_process_udev_event", "I", "PSU[0] driver unbind, trigger reinit", "解绑"),
+        ("chassis_slot_init", "I", "chassis type 6U4 (CBC-HDC06041), dms slots 1-4", "1→1、2→3、3→5、4→7"),
+        ("chassis_slot_init", "I", "chassis type 5U8 (CBC-HDC05081), dms slots 1-8", "DMS 槽位 1-8"),
     ]
     for func, level, msg, expect in cases:
         specs = classify(func, level, msg)

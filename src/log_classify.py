@@ -15,6 +15,8 @@ POWER_WORD = {
     "booting": "启动中",
     "unknown": "未知",
     "reset": "复位",
+    "hibernate": "深度休眠",
+    "all reset": "全部复位",
 }
 LED_WORD = {"0": "关闭", "2": "闪烁", "off": "关闭", "on": "常亮", "flash": "闪烁"}
 AS_WORD = {"ACTIVE": "主用", "STANDBY": "备用", "active": "主用", "standby": "备用"}
@@ -30,6 +32,7 @@ CAT_LABEL = {
     "led": "定位灯",
     "emu": "编码卡",
     "fru": "FRU执行",
+    "fru_read": "FRU读取",
     "power_state": "电源状态",
     "present": "在位",
     "as": "主备",
@@ -63,6 +66,15 @@ RX_FRU_SKIP = re.compile(r"slot#(\d+)\s+\(S(\d+)\)\s+already at <bc\s+(\w+)>")
 RX_FRU_REJ = re.compile(r"slot#(\d+)\s+\(S(\d+)\)\s+fru ctrl <bc\s+(\w+)>\s+rejected:\s*(\d+)ms")
 RX_FRU_OK = re.compile(r"slot#(\d+)\s+\(S(\d+)\)\s+accepted:\s*bc\s+(\w+)")
 RX_FRU_DONE = re.compile(r"slot#(\d+)\s+\(S(\d+)\)\s+<bc\s+(\w+)>\s+done")
+RX_PWR_CHECK = re.compile(
+    r"slot#(\d+)\s+\(S(\d+)\)\s+<([^>]+)>\s+"
+    r"(done|boot failed|failed after retry|timeout)"
+    r"(?:,\s*query power state:\s*retry\s+(\d+))?"
+)
+RX_FRU_HEADER = re.compile(r"slot#(\d+)\s+\(S(\d+)\)\s+Unknown header version\s+(\S+)")
+RX_FRU_TIMEOUT = re.compile(r"slot#(\d+)\s+\(S(\d+)\)\s+fru read timeout")
+RX_FRU_PRODUCT = re.compile(r"slot#(\d+)\s+\(S(\d+)\)\s+FRU product area parse failed")
+RX_FRU_SIZE = re.compile(r"slot#(\d+)\s+\(S(\d+)\)\s+FRU size:\s*(\d+)")
 RX_STATE = re.compile(r"slot#(\d+)\s+\(S(\d+)\)\s+power state\s+->\s+(\w+)")
 RX_PRESENT = re.compile(r"slot#(\d+)\s+\(S(\d+)\)\s+(present|absent)")
 RX_ALERT = re.compile(r"(\S+)\s+send alert id=(\d+)\s+val=(\S+)\s+clear=(\d+)")
@@ -76,7 +88,13 @@ RX_REASON = re.compile(r"reason:\s*(\d+)")
 RX_RETRY = re.compile(r"retry in\s*(\d+)s")
 RX_EGRESS_STOP = re.compile(r"dm\s+(\w+):\s+stopped,\s*(\d+)\s+items")
 RX_PSU = re.compile(r"PSU\[(\d+)\]\s+driver\s+(bind|unbind)")
-RX_CHASSIS = re.compile(r"chassis type\s+(\S+)\s+\(([^)]+)\)")
+RX_CHASSIS = re.compile(
+    r"chassis type\s+(\S+)\s+\(([^)]+)\)(?:,\s*dms slots\s+(\d+)\s*-\s*(\d+))?"
+)
+# DMS 下发的槽位号 → 机箱物理槽位。6U4 日志只写 dms slots 1-4。
+CHASSIS_DMS_MAP = {
+    "6U4": ((1, 1), (2, 3), (3, 5), (4, 7)),
+}
 RX_LED_REPLY = re.compile(r"slot#(\d+)\s+\(S(\d+)\)\s+set fru led state reply\s+(\w+)")
 RX_EMU_REPLY = re.compile(r"slot#(\d+)\s+\(S(\d+)\)\s+encoding card ctrl reply\s+(\w+)")
 SIG_HEX = re.compile(r"0x[0-9a-fA-F]+")
@@ -167,11 +185,78 @@ def classify(func: str, level: str, msg: str) -> list[dict]:
         return [_op("fru", f"FRU槽位 {slot} 接受{power_cn(action)}", f"FRU槽位 {slot}", "已接受", "fru_accept")]
 
     if func == "pwr_ctrl_check":
-        m = RX_FRU_DONE.search(msg)
+        m = RX_PWR_CHECK.search(msg)
         if not m:
-            return [_raw("fru", msg, "", "已完成")]
-        slot, _s, action = m.groups()
-        return [_op("fru", f"FRU槽位 {slot} {power_cn(action)}完成", f"FRU槽位 {slot}", "已完成", "fru_done")]
+            return [_raw("fru", msg, "", "")]
+        slot, _s, action, outcome, retry = m.groups()
+        if action.startswith("bc "):
+            action = action[3:]
+        name = power_cn(action)
+        target = f"FRU槽位 {slot}"
+        if outcome == "done":
+            return [_op("fru", f"{target} {name}完成", target, "已完成", "fru_done")]
+        if outcome == "timeout":
+            which = f"，第 {retry} 次查询电源" if retry else ""
+            return [_op("fru", f"{target} {name}超时{which}", target, "超时", "fru_timeout")]
+        if outcome == "failed after retry":
+            return [_op("fru", f"{target} {name}重试后失败", target, "重试后失败", "fru_fail")]
+        return [_op("fru", f"{target} {name}启动失败", target, "启动失败", "fru_boot_fail")]
+
+    if func == "bmc_fru_cache":
+        m = RX_FRU_HEADER.search(msg)
+        if not m:
+            return []
+        slot, _code, ver = m.groups()
+        return [_op(
+            "fru_read",
+            f"FRU槽位 {slot} 读取失败（未知头版本 {ver}）",
+            f"FRU槽位 {slot}",
+            "读取失败",
+            "fru_read_fail",
+            extra={"outcome": "fail", "reason": f"未知头版本 {ver}"},
+        )]
+
+    if func == "brd_fru_poll":
+        m = RX_FRU_TIMEOUT.search(msg)
+        if not m:
+            return []
+        slot, _code = m.groups()
+        return [_op(
+            "fru_read",
+            f"FRU槽位 {slot} 读取超时",
+            f"FRU槽位 {slot}",
+            "读取超时",
+            "fru_read_fail",
+            extra={"outcome": "fail", "reason": "读取超时"},
+        )]
+
+    if func == "brd_fru_decode":
+        m = RX_FRU_PRODUCT.search(msg)
+        if not m:
+            return []
+        slot, _code = m.groups()
+        return [_op(
+            "fru_read",
+            f"FRU槽位 {slot} 产品区解析失败",
+            f"FRU槽位 {slot}",
+            "解析失败",
+            "fru_read_fail",
+            extra={"outcome": "fail", "reason": "产品区解析失败"},
+        )]
+
+    if func == "brd_fru_print":
+        m = RX_FRU_SIZE.search(msg)
+        if not m:
+            return []
+        slot, _code, size = m.groups()
+        return [_op(
+            "fru_read",
+            f"FRU槽位 {slot} 读取完成，大小 {size}",
+            f"FRU槽位 {slot}",
+            "已读取",
+            "fru_read_ok",
+            extra={"outcome": "ok", "reason": f"大小 {size}"},
+        )]
 
     if func == "handle_set_fru_led_state_reply":
         m = RX_LED_REPLY.search(msg)
@@ -319,8 +404,15 @@ def classify(func: str, level: str, msg: str) -> list[dict]:
         m = RX_CHASSIS.search(msg)
         if not m:
             return [_raw("process", msg, "机箱", "")]
-        model, name = m.groups()
-        return [_op("process", f"识别机箱 {model}（{name}）", name, "已识别", "chassis")]
+        model, name, dms_lo, dms_hi = m.groups()
+        return [_op(
+            "process",
+            _chassis_title(model, name, dms_lo, dms_hi),
+            name,
+            "已识别",
+            "chassis",
+            extra={"model": model},
+        )]
 
     if func == "psu_process_udev_event":
         m = RX_PSU.search(msg)
@@ -331,6 +423,17 @@ def classify(func: str, level: str, msg: str) -> list[dict]:
         return [_op("psu", f"PSU{idx} 驱动{verb}，触发重新初始化", f"PSU{idx}", verb, f"psu_{how}")]
 
     return []
+
+
+def _chassis_title(model: str, name: str, dms_lo: str | None, dms_hi: str | None) -> str:
+    title = f"识别机箱 {model}（{name}）"
+    pairs = CHASSIS_DMS_MAP.get(model)
+    if pairs:
+        mapped = "、".join(f"{src}→{dst}" for src, dst in pairs)
+        return f"{title}，DMS槽位→机箱槽位 {mapped}"
+    if dms_lo and dms_hi:
+        return f"{title}，DMS 槽位 {dms_lo}-{dms_hi}"
+    return title
 
 
 def _op(cat, title, target, result, stat, extra=None) -> dict:
