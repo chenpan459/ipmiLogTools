@@ -8,6 +8,7 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
+from device_fetch import DEFAULT_PASSWORD, DEFAULT_USER, check_device, fetch_logs
 from ops_analyze import KEY_CATS, STATE_CATS, Analysis, analyze, query_rows
 from win_shell import choose_dropped, install_windows_drop, open_containing_folder, open_external
 
@@ -170,6 +171,11 @@ class DesktopApp:
         self.row_by_iid: dict[str, dict] = {}
         self.log_state: dict | None = None
         self._search_job: str | None = None
+        self._device_lock = threading.Lock()
+        self._device_state = "idle"
+        self._device_message = ""
+        self._device_error = ""
+        self._device_dest = ""
         self.tree: ttk.Treeview | None = None
         self.ui_font = ("Microsoft YaHei UI", 10) if sys.platform == "win32" else ("TkDefaultFont", 10)
         self.mono = ("Consolas", 10) if sys.platform == "win32" else ("TkFixedFont", 10)
@@ -220,7 +226,7 @@ class DesktopApp:
 
     def _build(self) -> None:
         self.root.columnconfigure(0, weight=1)
-        self.root.rowconfigure(3, weight=1)
+        self.root.rowconfigure(4, weight=1)
 
         header = tk.Frame(self.root, bg=PANEL, padx=12, pady=10, highlightthickness=1, highlightbackground=LINE)
         header.grid(row=0, column=0, sticky="ew")
@@ -232,13 +238,40 @@ class DesktopApp:
         self._button(header, "选择目录", self.pick_dir).pack(side="left", padx=4)
         self._button(header, "选择文件", self.pick_file).pack(side="left")
 
+        device = tk.Frame(self.root, bg=PANEL, padx=12, pady=8, highlightthickness=1, highlightbackground=LINE)
+        device.grid(row=1, column=0, sticky="ew")
+        tk.Label(device, text="设备 IP", bg=PANEL, fg=TEXT).pack(side="left")
+        self.host_var = tk.StringVar()
+        tk.Entry(
+            device, textvariable=self.host_var, bg=PANEL, fg=TEXT, insertbackground=TEXT,
+            relief="flat", width=16, highlightthickness=1, highlightbackground=LINE, highlightcolor=GREEN,
+        ).pack(side="left", padx=(6, 10), ipady=4)
+        tk.Label(device, text="用户", bg=PANEL, fg=TEXT).pack(side="left")
+        self.user_var = tk.StringVar(value=DEFAULT_USER)
+        tk.Entry(
+            device, textvariable=self.user_var, bg=PANEL, fg=TEXT, insertbackground=TEXT,
+            relief="flat", width=10, highlightthickness=1, highlightbackground=LINE, highlightcolor=GREEN,
+        ).pack(side="left", padx=(6, 10), ipady=4)
+        tk.Label(device, text="密码", bg=PANEL, fg=TEXT).pack(side="left")
+        self.password_var = tk.StringVar(value=DEFAULT_PASSWORD)
+        tk.Entry(
+            device, textvariable=self.password_var, bg=PANEL, fg=TEXT, insertbackground=TEXT,
+            relief="flat", width=12, highlightthickness=1, highlightbackground=LINE, highlightcolor=GREEN,
+        ).pack(side="left", padx=(6, 10), ipady=4)
+        self.connect_btn = self._button(device, "接设备", self.connect_device)
+        self.fetch_btn = self._button(device, "获取日志", self.fetch_device_logs)
+        for button in (self.connect_btn, self.fetch_btn):
+            button.configure(bg="#d5dbe2", activebackground="#c5ced6")
+        self.connect_btn.pack(side="left", padx=4)
+        self.fetch_btn.pack(side="left")
+
         self.cards = tk.Frame(self.root, bg=BG, padx=12, pady=8)
-        self.cards.grid(row=1, column=0, sticky="ew")
+        self.cards.grid(row=2, column=0, sticky="ew")
         self.pills = tk.Frame(self.root, bg=BG, padx=12, pady=4)
-        self.pills.grid(row=2, column=0, sticky="ew")
+        self.pills.grid(row=3, column=0, sticky="ew")
 
         body = tk.PanedWindow(self.root, orient=tk.HORIZONTAL, bg=LINE, sashwidth=6, sashrelief="flat")
-        body.grid(row=3, column=0, sticky="nsew")
+        body.grid(row=4, column=0, sticky="nsew")
         left = tk.Frame(body, bg=BG)
         right = tk.Frame(body, bg=PANEL)
         body.add(left, minsize=360, stretch="always")
@@ -317,7 +350,7 @@ class DesktopApp:
         self.log.configure(state="disabled")
 
         brief = tk.Frame(self.root, bg=BG, padx=12)
-        brief.grid(row=4, column=0, sticky="ew")
+        brief.grid(row=5, column=0, sticky="ew")
         self._button(brief, "分析说明", self.toggle_brief).pack(side="left", pady=6)
         self.brief = tk.Text(brief, height=7, bg=PANEL, fg=TEXT, relief="flat", wrap="word", font=self.ui_font)
         self.brief.configure(state="disabled")
@@ -349,6 +382,90 @@ class DesktopApp:
         chosen = filedialog.askdirectory(title="选择日志目录", initialdir=self.initial_dir())
         if chosen:
             self.analyze(chosen)
+
+    def _device_login(self) -> tuple[str, str, str]:
+        return self.host_var.get().strip(), self.user_var.get().strip() or DEFAULT_USER, self.password_var.get()
+
+    def _set_device_busy(self, busy: bool) -> None:
+        state = "disabled" if busy else "normal"
+        self.connect_btn.configure(state=state)
+        self.fetch_btn.configure(state=state)
+
+    def connect_device(self) -> None:
+        host, user, password = self._device_login()
+        if not host:
+            messagebox.showwarning("接设备", "请填写设备 IP")
+            return
+        self._start_device("connect", host, user, password, f"正在连接 {host}…")
+
+    def fetch_device_logs(self) -> None:
+        host, user, password = self._device_login()
+        if not host:
+            messagebox.showwarning("获取日志", "请填写设备 IP")
+            return
+        self._start_device("fetch", host, user, password, f"正在连接 {host}，准备获取日志…")
+
+    def _start_device(self, kind: str, host: str, user: str, password: str, message: str) -> None:
+        with self._device_lock:
+            if self._device_state == "running":
+                return
+            self._device_state = "running"
+            self._device_message = message
+            self._device_error = ""
+            self._device_dest = ""
+        self._set_device_busy(True)
+        self.status_var.set(message)
+        threading.Thread(target=self._device_worker, args=(kind, host, user, password), daemon=True).start()
+        self.root.after(200, self._poll_device)
+
+    def _device_worker(self, kind: str, host: str, user: str, password: str) -> None:
+        try:
+            if kind == "connect":
+                text = check_device(host, user, password)
+                dest = ""
+            else:
+                def progress(text: str) -> None:
+                    with self._device_lock:
+                        self._device_message = text
+
+                folder, count = fetch_logs(host, user, password, progress)
+                dest = str(folder)
+                text = f"已获取 {count} 个文件到 {folder}"
+            with self._device_lock:
+                self._device_state = "ready"
+                self._device_message = text
+                self._device_dest = dest
+                self._device_error = ""
+        except Exception as exc:  # noqa: BLE001 - shown in the window
+            with self._device_lock:
+                self._device_state = "error"
+                self._device_error = str(exc)
+                self._device_message = "连接失败" if kind == "connect" else "获取日志失败"
+
+    def _poll_device(self) -> None:
+        with self._device_lock:
+            state = self._device_state
+            message = self._device_message
+            error = self._device_error
+            dest = self._device_dest
+        if state == "running":
+            self.status_var.set(message)
+            self.root.after(200, self._poll_device)
+            return
+        self._set_device_busy(False)
+        if state == "error":
+            self.status_var.set(error or message)
+            messagebox.showerror("设备", error or message)
+            with self._device_lock:
+                self._device_state = "idle"
+            return
+        if state == "ready":
+            self.status_var.set(message)
+            with self._device_lock:
+                self._device_state = "idle"
+                self._device_dest = ""
+            if dest:
+                self.analyze(dest)
 
     def pick_file(self) -> None:
         chosen = filedialog.askopenfilename(

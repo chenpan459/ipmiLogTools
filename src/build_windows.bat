@@ -32,8 +32,8 @@ if errorlevel 1 (
   exit /b 1
 )
 
-echo Installing PyInstaller ...
-%PY% -m pip install --upgrade "pyinstaller>=6.3,<7"
+echo Installing PyInstaller and paramiko ...
+%PY% -m pip install --upgrade "pyinstaller>=6.3,<7" "paramiko>=3,<5"
 if errorlevel 1 (
   %PY% "%~dp0win_msg.py" pip-fail
   pause
