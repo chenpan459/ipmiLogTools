@@ -387,11 +387,22 @@ class DesktopApp:
         tk.Label(titles, textvariable=self.log_path_var, bg=PANEL, fg=MUTED, anchor="w").pack(fill="x")
         self._set_log_buttons(False)
 
+        find_bar = tk.Frame(right, bg=PANEL, padx=8, pady=6)
+        find_bar.pack(fill="x")
+        tk.Label(find_bar, text="关键字", bg=PANEL, fg=TEXT).pack(side="left")
+        self.log_find_var = tk.StringVar()
+        self._log_find_job: str | None = None
+        self.log_find_var.trace_add("write", self._on_log_find)
+        tk.Entry(
+            find_bar, textvariable=self.log_find_var, bg=PANEL, fg=TEXT, insertbackground=TEXT,
+            relief="flat", highlightthickness=1, highlightbackground=LINE, highlightcolor=GREEN,
+        ).pack(side="left", fill="x", expand=True, padx=(6, 0), ipady=3)
+
         log_wrap = tk.Frame(right, bg=PANEL)
         log_wrap.pack(fill="both", expand=True)
         self.log = tk.Text(
             log_wrap, bg=PANEL, fg=TEXT, insertbackground=TEXT, relief="flat",
-            wrap="none", font=self.mono, padx=8, pady=6,
+            wrap="none", font=self.mono, padx=8, pady=6, insertwidth=0, cursor="xterm",
         )
         ybar = ttk.Scrollbar(log_wrap, orient="vertical", command=self.log.yview)
         xbar = ttk.Scrollbar(log_wrap, orient="horizontal", command=self.log.xview)
@@ -402,14 +413,55 @@ class DesktopApp:
         log_wrap.rowconfigure(0, weight=1)
         log_wrap.columnconfigure(0, weight=1)
         self.log.tag_configure("hit", background=HIT, foreground=TEXT)
+        self.log.tag_configure("mark", background="#ff9d3c", foreground=TEXT)
         self.log.tag_configure("muted", foreground="#4e5d6e")
-        self.log.configure(state="disabled")
+        self.log.tag_raise("mark")
+        self._selectable(self.log)
 
         brief = tk.Frame(self.root, bg=BG, padx=12)
         brief.grid(row=5, column=0, sticky="ew")
         self._button(brief, "分析说明", self.toggle_brief).pack(side="left", pady=6)
         self.brief = tk.Text(brief, height=7, bg=PANEL, fg=TEXT, relief="flat", wrap="word", font=self.ui_font)
         self.brief.configure(state="disabled")
+
+    def _selectable(self, widget: tk.Text) -> None:
+        """允许鼠标选中和复制，不让键盘改掉日志内容。"""
+        menu = tk.Menu(widget, tearoff=0)
+        menu.add_command(label="复制", command=lambda: self._copy_text(widget))
+        menu.add_command(label="全选", command=lambda: widget.tag_add("sel", "1.0", "end-1c"))
+
+        def block_edit(event: tk.Event) -> str | None:
+            if event.state & 0x4 and event.keysym.lower() in {"c", "a", "insert"}:
+                return None
+            if event.keysym in {
+                "Left", "Right", "Up", "Down", "Home", "End", "Prior", "Next",
+                "Shift_L", "Shift_R", "Control_L", "Control_R", "Alt_L", "Alt_R",
+                "KP_Left", "KP_Right", "KP_Up", "KP_Down", "KP_Home", "KP_End",
+                "KP_Prior", "KP_Next",
+            }:
+                return None
+            return "break"
+
+        def popup(event: tk.Event) -> str:
+            widget.focus_set()
+            try:
+                menu.tk_popup(event.x_root, event.y_root)
+            finally:
+                menu.grab_release()
+            return "break"
+
+        widget.bind("<Key>", block_edit)
+        widget.bind("<<Paste>>", lambda _event: "break")
+        widget.bind("<<Cut>>", lambda _event: "break")
+        widget.bind("<Button-3>", popup)
+
+    def _copy_text(self, widget: tk.Text) -> None:
+        try:
+            text = widget.get("sel.first", "sel.last")
+        except tk.TclError:
+            return
+        self.root.clipboard_clear()
+        self.root.clipboard_append(text)
 
     def toggle_brief(self) -> None:
         if self.brief.winfo_ismapped():
@@ -937,7 +989,6 @@ class DesktopApp:
         self._set_log_buttons(True)
         self.earlier_btn.configure(state="normal" if data.get("more_before") else "disabled")
         self.later_btn.configure(state="normal" if data.get("more_after") else "disabled")
-        self.log.configure(state="normal")
         self.log.delete("1.0", "end")
         hit_line = None
         for row in data["rows"]:
@@ -947,8 +998,28 @@ class DesktopApp:
             if row["n"] == self.log_state["line"]:
                 hit_line = line_start.split(".")[0]
                 self.log.tag_add("hit", f"{hit_line}.0", f"{hit_line}.end")
-        self.log.configure(state="disabled")
+        self._highlight_log()
         self._reveal(focus if focus != "hit" or hit_line else "start")
+
+    def _on_log_find(self, *_args) -> None:
+        if self._log_find_job:
+            self.root.after_cancel(self._log_find_job)
+        self._log_find_job = self.root.after(120, self._highlight_log)
+
+    def _highlight_log(self) -> None:
+        self._log_find_job = None
+        self.log.tag_remove("mark", "1.0", "end")
+        needle = self.log_find_var.get().strip()
+        if not needle:
+            return
+        start = "1.0"
+        while True:
+            pos = self.log.search(needle, start, stopindex="end", nocase=True)
+            if not pos:
+                break
+            end = f"{pos}+{len(needle)}c"
+            self.log.tag_add("mark", pos, end)
+            start = end
 
     def _reveal(self, focus: str) -> None:
         if focus == "end":
