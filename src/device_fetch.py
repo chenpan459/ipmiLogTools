@@ -1,8 +1,9 @@
-"""通过 SSH 连接设备，读取机框版本，拉取日志，推送并升级系统包。"""
+"""通过 SSH 连接设备，读取机框版本，拉取日志，推送并升级系统包，读写 DMS 地址。"""
 
 from __future__ import annotations
 
 import re
+import shlex
 import stat
 import sys
 from pathlib import Path
@@ -10,10 +11,30 @@ from pathlib import Path
 REMOTE_LOG_DIR = "/var/log/ipmi"
 OS_RELEASE = "/etc/os-release"
 REMOTE_IMAGE_DIR = "/root"
+CHMC_CONF = "/etc/ipmi/chmc.conf"
 DEFAULT_USER = "root"
 DEFAULT_PASSWORD = "bangyan"
 _BY_VERSION = re.compile(r"^BY_VERSION=(\"(?P<quoted>[^\"]*)\"|(?P<plain>[^\s#]+))", re.M)
 _PACKAGE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_WSS = re.compile(r"wss=(?P<ip>\d{1,3}(?:\.\d{1,3}){3})(?P<gap>\s+)(?P<port>\d{1,5})")
+_FRU_TOKEN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,79}$")
+_MAC = re.compile(r"^[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5}$")
+_FRU_FIELD = re.compile(r"(?i)(?:--)?(mfg|pname|serial|atag|mac1|mac2)\b\s*[:=]?\s*(\S+)")
+BLADE_FRU_DEFAULTS = {
+    "slot": "8",
+    "mfg": "BANGYAN",
+    "pname": "BLD-I3-13100-M128-D2T-P-5U8R-S",
+    "serial": "a4857d67a2811fe0",
+    "atag": "73252889",
+}
+CHASSIS_FRU_DEFAULTS = {
+    "mfg": "BANGYAN",
+    "pname": "CBC-HDC05081",
+    "serial": "3147bd405ca1d456",
+    "atag": "nT8GcaX3Tj3",
+    "mac1": "ba:b9:14:65:b8:05",
+    "mac2": "26:14:af:46:e4:05",
+}
 
 
 def run_dir() -> Path:
@@ -64,6 +85,157 @@ def parse_by_version(text: str) -> str:
     if not match:
         raise ValueError(f"{OS_RELEASE} 里没有 BY_VERSION")
     return match.group("quoted") if match.group("quoted") is not None else match.group("plain")
+
+
+def _check_dms(ip: str, port: str) -> tuple[str, str]:
+    parts = ip.split(".")
+    if len(parts) != 4 or any(not part.isdigit() or int(part) > 255 for part in parts):
+        raise ValueError("DMS IP 不正确")
+    if not port.isdigit() or not 1 <= int(port) <= 65535:
+        raise ValueError("DMS 端口不正确")
+    return ip, port
+
+
+def parse_dms_endpoint(text: str) -> tuple[str, str]:
+    match = _WSS.search(text)
+    if not match:
+        raise ValueError(f"{CHMC_CONF} 里没有 wss 地址")
+    return _check_dms(match.group("ip"), match.group("port"))
+
+
+def replace_dms_endpoint(text: str, ip: str, port: str) -> str:
+    """只替换 wss 后面的地址和端口，其余内容保持原样。"""
+    ip, port = _check_dms(ip.strip(), port.strip())
+    match = _WSS.search(text)
+    if not match:
+        raise ValueError(f"{CHMC_CONF} 里没有 wss 地址")
+    return text[: match.start("ip")] + ip + match.group("gap") + port + text[match.end("port") :]
+
+
+def _read_text(sftp, path: str) -> str:
+    with sftp.open(path, "r") as handle:
+        return handle.read().decode("utf-8", "replace")
+
+
+def _write_text(sftp, path: str, text: str) -> None:
+    with sftp.open(path, "w") as handle:
+        handle.write(text)
+
+
+def read_dms_endpoint(host: str, user: str, password: str) -> tuple[str, str]:
+    host = normalize_host(host)
+    client = _client(host, user, password)
+    try:
+        sftp = client.open_sftp()
+        try:
+            text = _read_text(sftp, CHMC_CONF)
+        finally:
+            sftp.close()
+    finally:
+        client.close()
+    return parse_dms_endpoint(text)
+
+
+def write_dms_endpoint(host: str, user: str, password: str, ip: str, port: str) -> tuple[str, str]:
+    host = normalize_host(host)
+    ip, port = _check_dms(ip.strip(), port.strip())
+    client = _client(host, user, password)
+    try:
+        sftp = client.open_sftp()
+        try:
+            original = _read_text(sftp, CHMC_CONF)
+            updated = replace_dms_endpoint(original, ip, port)
+            _write_text(sftp, CHMC_CONF, updated)
+        finally:
+            sftp.close()
+        _stdin, stdout, stderr = client.exec_command("systemctl restart chmc")
+        stdout.channel.settimeout(20)
+        code = stdout.channel.recv_exit_status()
+        err = stderr.read().decode("utf-8", "replace").strip()
+        if code != 0:
+            raise RuntimeError(err or f"systemctl restart chmc 失败，退出码 {code}")
+    finally:
+        client.close()
+    return ip, port
+
+
+def _fru_token(value: str, label: str) -> str:
+    text = value.strip()
+    if not _FRU_TOKEN.match(text):
+        raise ValueError(f"{label} 只能包含字母、数字、点、下划线、加号和中横线")
+    return text
+
+
+def _fru_slot(value: str) -> str:
+    text = value.strip()
+    if not text.isdigit() or not 1 <= int(text) <= 32:
+        raise ValueError("槽位请填 1 到 32 的数字")
+    return str(int(text))
+
+
+def _fru_mac(value: str, label: str) -> str:
+    text = value.strip().lower()
+    if not _MAC.match(text):
+        raise ValueError(f"{label} 格式应为 aa:bb:cc:dd:ee:ff")
+    return text
+
+
+def blade_fru_read_command(slot: str) -> str:
+    return shlex.join(["fru-init-i2c.sh", "-r", _fru_slot(slot)])
+
+
+def blade_fru_write_command(slot: str, mfg: str, pname: str, serial: str, atag: str) -> str:
+    return shlex.join([
+        "fru-init-i2c.sh",
+        _fru_slot(slot),
+        "--mfg", _fru_token(mfg, "厂家"),
+        "--pname", _fru_token(pname, "产品名"),
+        "--serial", _fru_token(serial, "序列号"),
+        "--atag", _fru_token(atag, "资产标签"),
+    ])
+
+
+def chassis_fru_read_command() -> str:
+    return shlex.join(["fru-init-chassis.sh", "-r"])
+
+
+def chassis_fru_write_command(mfg: str, pname: str, serial: str, atag: str, mac1: str, mac2: str) -> str:
+    return shlex.join([
+        "fru-init-chassis.sh",
+        "--mfg", _fru_token(mfg, "厂家"),
+        "--pname", _fru_token(pname, "产品名"),
+        "--serial", _fru_token(serial, "序列号"),
+        "--atag", _fru_token(atag, "资产标签"),
+        "--mac1", _fru_mac(mac1, "MAC1"),
+        "--mac2", _fru_mac(mac2, "MAC2"),
+    ])
+
+
+def parse_fru_fields(text: str) -> dict[str, str]:
+    found: dict[str, str] = {}
+    for key, value in _FRU_FIELD.findall(text):
+        found[key.lower()] = value
+    return found
+
+
+def run_fru_command(host: str, user: str, password: str, command: str) -> str:
+    parts = shlex.split(command)
+    if not parts or parts[0] not in {"fru-init-i2c.sh", "fru-init-chassis.sh"}:
+        raise ValueError("FRU 命令不正确")
+    host = normalize_host(host)
+    client = _client(host, user, password)
+    try:
+        _stdin, stdout, stderr = client.exec_command(command)
+        stdout.channel.settimeout(60)
+        code = stdout.channel.recv_exit_status()
+        out = stdout.read().decode("utf-8", "replace").strip()
+        err = stderr.read().decode("utf-8", "replace").strip()
+    finally:
+        client.close()
+    text = "\n".join(part for part in (out, err) if part)
+    if code != 0:
+        raise RuntimeError(text or f"命令失败，退出码 {code}")
+    return text or "完成"
 
 
 def read_chassis_version(host: str, user: str, password: str) -> str:

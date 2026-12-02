@@ -55,6 +55,7 @@ a = Analysis(
     datas=[
         (str(src / "assets" / "chassis.png"), "assets"),
         (str(src / "assets" / "chassis.ico"), "assets"),
+        (str(src / "assets" / "icons"), "assets/icons"),
     ],
     hiddenimports=[
         "ops_analyze",
