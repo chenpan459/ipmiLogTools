@@ -1,14 +1,19 @@
-"""通过 SSH 连接设备，并把 /var/log/ipmi 下的日志拉到本机。"""
+"""通过 SSH 连接设备，读取机框版本，拉取日志，推送并升级系统包。"""
 
 from __future__ import annotations
 
+import re
 import stat
 import sys
 from pathlib import Path
 
 REMOTE_LOG_DIR = "/var/log/ipmi"
+OS_RELEASE = "/etc/os-release"
+REMOTE_IMAGE_DIR = "/root"
 DEFAULT_USER = "root"
 DEFAULT_PASSWORD = "bangyan"
+_BY_VERSION = re.compile(r"^BY_VERSION=(\"(?P<quoted>[^\"]*)\"|(?P<plain>[^\s#]+))", re.M)
+_PACKAGE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
 def run_dir() -> Path:
@@ -54,18 +59,87 @@ def _client(host: str, user: str, password: str):
     return client
 
 
-def check_device(host: str, user: str, password: str) -> str:
+def parse_by_version(text: str) -> str:
+    match = _BY_VERSION.search(text)
+    if not match:
+        raise ValueError(f"{OS_RELEASE} 里没有 BY_VERSION")
+    return match.group("quoted") if match.group("quoted") is not None else match.group("plain")
+
+
+def read_chassis_version(host: str, user: str, password: str) -> str:
     host = normalize_host(host)
     client = _client(host, user, password)
     try:
         sftp = client.open_sftp()
         try:
             sftp.stat(REMOTE_LOG_DIR)
+            with sftp.open(OS_RELEASE, "r") as handle:
+                text = handle.read().decode("utf-8", "replace")
         finally:
             sftp.close()
     finally:
         client.close()
-    return f"已连接 {host}，可以读取 {REMOTE_LOG_DIR}"
+    return parse_by_version(text)
+
+
+def package_name(path: str | Path) -> str:
+    name = Path(path).name
+    if not _PACKAGE_NAME.match(name) or ".." in name:
+        raise ValueError("升级包文件名只能包含字母、数字、点、下划线和中横线")
+    return name
+
+
+def remote_image_path(path: str | Path) -> str:
+    return f"{REMOTE_IMAGE_DIR}/{package_name(path)}"
+
+
+def upgrade_command(path: str | Path) -> str:
+    remote = remote_image_path(path)
+    return (
+        f"updateEngine --image_url={remote} --misc=update "
+        f"--savepath={remote} --reboot >/tmp/updateEngine.log 2>&1 &"
+    )
+
+
+def push_image(host: str, user: str, password: str, local_path: str, progress) -> str:
+    host = normalize_host(host)
+    source = Path(local_path)
+    if not source.is_file():
+        raise FileNotFoundError("请选择升级包")
+    remote = remote_image_path(source)
+    client = _client(host, user, password)
+    try:
+        sftp = client.open_sftp()
+        try:
+            def _tick(done: int, total: int) -> None:
+                if total:
+                    progress(f"正在推送 {source.name} {done * 100 // total}%")
+                else:
+                    progress(f"正在推送 {source.name}")
+
+            sftp.put(str(source), remote, callback=_tick)
+        finally:
+            sftp.close()
+    finally:
+        client.close()
+    return remote
+
+
+def start_upgrade(host: str, user: str, password: str, local_path: str) -> str:
+    host = normalize_host(host)
+    command = upgrade_command(local_path)
+    client = _client(host, user, password)
+    try:
+        _stdin, stdout, stderr = client.exec_command(command)
+        stdout.channel.settimeout(5)
+        try:
+            stdout.read(64)
+            stderr.read(256)
+        except Exception:
+            pass
+    finally:
+        client.close()
+    return command
 
 
 def _list_files(sftp, directory: str, depth: int = 0) -> list[str]:

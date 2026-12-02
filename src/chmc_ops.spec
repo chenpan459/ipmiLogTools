@@ -52,7 +52,10 @@ a = Analysis(
     [str(src / "chmc_ops.py")],
     pathex=[str(src)],
     binaries=windows_runtime_binaries(),
-    datas=[],
+    datas=[
+        (str(src / "assets" / "chassis.png"), "assets"),
+        (str(src / "assets" / "chassis.ico"), "assets"),
+    ],
     hiddenimports=[
         "ops_analyze",
         "log_classify",
@@ -85,6 +88,7 @@ exe = EXE(
     a.datas,
     [],
     name="CHMC日志分析",
+    icon=str(src / "assets" / "chassis.ico"),
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

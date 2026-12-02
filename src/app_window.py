@@ -8,7 +8,14 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from device_fetch import DEFAULT_PASSWORD, DEFAULT_USER, check_device, fetch_logs
+from device_fetch import (
+    DEFAULT_PASSWORD,
+    DEFAULT_USER,
+    fetch_logs,
+    push_image,
+    read_chassis_version,
+    start_upgrade,
+)
 from ops_analyze import KEY_CATS, STATE_CATS, Analysis, analyze, query_rows
 from win_shell import choose_dropped, install_windows_drop, open_containing_folder, open_external
 
@@ -43,6 +50,12 @@ PILLS = [
     ("alert", "告警"),
     ("issue", "异常"),
 ]
+
+def asset_path(name: str) -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(getattr(sys, "_MEIPASS")) / "assets" / name
+    return Path(__file__).resolve().parent / "assets" / name
+
 
 def _action_text(title: str, target: str) -> str:
     """操作列只留动作。槽位已经在对象列，不再重复。"""
@@ -176,13 +189,18 @@ class DesktopApp:
         self._device_message = ""
         self._device_error = ""
         self._device_dest = ""
+        self._device_version = ""
+        self._device_kind = ""
+        self._device_host = ""
+        self._linked_host = ""
         self.tree: ttk.Treeview | None = None
         self.ui_font = ("Microsoft YaHei UI", 10) if sys.platform == "win32" else ("TkDefaultFont", 10)
         self.mono = ("Consolas", 10) if sys.platform == "win32" else ("TkFixedFont", 10)
 
         root.title(f"CHMC 日志操作分析 {VERSION}")
-        root.geometry("1280x820")
-        root.minsize(960, 640)
+        self._set_window_icon()
+        root.geometry("1440x820")
+        root.minsize(1100, 640)
         root.configure(bg=BG)
         root.option_add("*Font", self.ui_font)
         self._style()
@@ -190,9 +208,26 @@ class DesktopApp:
         if auto and log_path is not None and log_path.exists():
             self.analyze(str(log_path))
         else:
-            self.status_var.set("选择目录或文件，也可以把目录拖到窗口")
+            self._set_status("选择目录或文件，也可以把目录拖到窗口")
             self.path_var.set("")
         install_windows_drop(root, self.accept_dropped)
+
+    def _set_window_icon(self) -> None:
+        ico = asset_path("chassis.ico")
+        if sys.platform == "win32" and ico.is_file():
+            try:
+                self.root.iconbitmap(default=str(ico))
+                return
+            except tk.TclError:
+                pass
+        png = asset_path("chassis.png")
+        if not png.is_file():
+            return
+        try:
+            self._icon_image = tk.PhotoImage(file=str(png))
+            self.root.iconphoto(True, self._icon_image)
+        except tk.TclError:
+            return
 
     def _style(self) -> None:
         style = ttk.Style()
@@ -234,36 +269,57 @@ class DesktopApp:
         self.path_var = tk.StringVar()
         tk.Label(header, textvariable=self.path_var, bg=PANEL, fg=MUTED, anchor="w").pack(side="left", fill="x", expand=True, padx=12)
         self.status_var = tk.StringVar(value="")
-        tk.Label(header, textvariable=self.status_var, bg=PANEL, fg=MUTED).pack(side="left", padx=8)
+        self.status_label = tk.Label(header, textvariable=self.status_var, bg=PANEL, fg=MUTED, font=self.ui_font)
+        self.status_label.pack(side="left", padx=8)
         self._button(header, "选择目录", self.pick_dir).pack(side="left", padx=4)
         self._button(header, "选择文件", self.pick_file).pack(side="left")
 
         device = tk.Frame(self.root, bg=PANEL, padx=12, pady=8, highlightthickness=1, highlightbackground=LINE)
         device.grid(row=1, column=0, sticky="ew")
-        tk.Label(device, text="设备 IP", bg=PANEL, fg=TEXT).pack(side="left")
+        controls = tk.Frame(device, bg=PANEL)
+        controls.pack(fill="x")
+        tk.Label(controls, text="设备 IP", bg=PANEL, fg=TEXT).pack(side="left")
         self.host_var = tk.StringVar()
         tk.Entry(
-            device, textvariable=self.host_var, bg=PANEL, fg=TEXT, insertbackground=TEXT,
+            controls, textvariable=self.host_var, bg=PANEL, fg=TEXT, insertbackground=TEXT,
             relief="flat", width=16, highlightthickness=1, highlightbackground=LINE, highlightcolor=GREEN,
         ).pack(side="left", padx=(6, 10), ipady=4)
-        tk.Label(device, text="用户", bg=PANEL, fg=TEXT).pack(side="left")
+        tk.Label(controls, text="用户", bg=PANEL, fg=TEXT).pack(side="left")
         self.user_var = tk.StringVar(value=DEFAULT_USER)
         tk.Entry(
-            device, textvariable=self.user_var, bg=PANEL, fg=TEXT, insertbackground=TEXT,
+            controls, textvariable=self.user_var, bg=PANEL, fg=TEXT, insertbackground=TEXT,
             relief="flat", width=10, highlightthickness=1, highlightbackground=LINE, highlightcolor=GREEN,
         ).pack(side="left", padx=(6, 10), ipady=4)
-        tk.Label(device, text="密码", bg=PANEL, fg=TEXT).pack(side="left")
+        tk.Label(controls, text="密码", bg=PANEL, fg=TEXT).pack(side="left")
         self.password_var = tk.StringVar(value=DEFAULT_PASSWORD)
         tk.Entry(
-            device, textvariable=self.password_var, bg=PANEL, fg=TEXT, insertbackground=TEXT,
+            controls, textvariable=self.password_var, bg=PANEL, fg=TEXT, insertbackground=TEXT,
             relief="flat", width=12, highlightthickness=1, highlightbackground=LINE, highlightcolor=GREEN,
         ).pack(side="left", padx=(6, 10), ipady=4)
-        self.connect_btn = self._button(device, "接设备", self.connect_device)
-        self.fetch_btn = self._button(device, "获取日志", self.fetch_device_logs)
-        for button in (self.connect_btn, self.fetch_btn):
+        self.connect_btn = self._button(controls, "接设备", self.connect_device)
+        self.fetch_btn = self._button(controls, "获取日志", self.fetch_device_logs)
+        self.disconnect_btn = self._button(controls, "断开连接", self.disconnect_device)
+        for button in (self.connect_btn, self.fetch_btn, self.disconnect_btn):
             button.configure(bg="#d5dbe2", activebackground="#c5ced6")
-        self.connect_btn.pack(side="left", padx=4)
-        self.fetch_btn.pack(side="left")
+            button.pack(side="left", padx=(0, 4))
+        self.disconnect_btn.configure(state="disabled")
+        self.link_var = tk.StringVar(value="")
+        self.link_label = tk.Label(
+            device, textvariable=self.link_var, bg=PANEL, fg=GREEN, anchor="w",
+            font=(self.ui_font[0], self.ui_font[1], "bold"),
+        )
+        tk.Label(controls, text="升级包", bg=PANEL, fg=TEXT).pack(side="left", padx=(12, 0))
+        self.image_var = tk.StringVar()
+        tk.Entry(
+            controls, textvariable=self.image_var, bg=PANEL, fg=TEXT, insertbackground=TEXT,
+            relief="flat", width=28, highlightthickness=1, highlightbackground=LINE, highlightcolor=GREEN,
+        ).pack(side="left", padx=(6, 4), ipady=4)
+        self.pick_image_btn = self._button(controls, "选择", self.pick_image)
+        self.push_btn = self._button(controls, "推送", self.push_device_image)
+        self.upgrade_btn = self._button(controls, "升级", self.upgrade_device)
+        for button in (self.pick_image_btn, self.push_btn, self.upgrade_btn):
+            button.configure(bg="#d5dbe2", activebackground="#c5ced6")
+            button.pack(side="left", padx=(0, 4))
 
         self.cards = tk.Frame(self.root, bg=BG, padx=12, pady=8)
         self.cards.grid(row=2, column=0, sticky="ew")
@@ -386,10 +442,39 @@ class DesktopApp:
     def _device_login(self) -> tuple[str, str, str]:
         return self.host_var.get().strip(), self.user_var.get().strip() or DEFAULT_USER, self.password_var.get()
 
+    def _set_status(self, message: str) -> None:
+        self.status_var.set(message)
+        self.status_label.configure(fg=MUTED, font=self.ui_font)
+
+    def _set_link(self, host: str, version: str) -> None:
+        self._linked_host = host
+        if host:
+            shown = f"已连接 {host}，机框版本 {version}" if version else f"已连接 {host}"
+            self.link_var.set(shown)
+            if not self.link_label.winfo_ismapped():
+                self.link_label.pack(fill="x", pady=(6, 0))
+            self.disconnect_btn.configure(state="normal")
+        else:
+            self.link_var.set("")
+            if self.link_label.winfo_ismapped():
+                self.link_label.pack_forget()
+            self.disconnect_btn.configure(state="disabled")
+
     def _set_device_busy(self, busy: bool) -> None:
         state = "disabled" if busy else "normal"
-        self.connect_btn.configure(state=state)
-        self.fetch_btn.configure(state=state)
+        for button in (self.connect_btn, self.fetch_btn, self.pick_image_btn, self.push_btn, self.upgrade_btn):
+            button.configure(state=state)
+        if busy or not self._linked_host:
+            self.disconnect_btn.configure(state="disabled")
+        else:
+            self.disconnect_btn.configure(state="normal")
+
+    def disconnect_device(self) -> None:
+        with self._device_lock:
+            if self._device_state == "running":
+                return
+        self._set_link("", "")
+        self._set_status("已断开连接")
 
     def connect_device(self) -> None:
         host, user, password = self._device_login()
@@ -405,7 +490,7 @@ class DesktopApp:
             return
         self._start_device("fetch", host, user, password, f"正在连接 {host}，准备获取日志…")
 
-    def _start_device(self, kind: str, host: str, user: str, password: str, message: str) -> None:
+    def _start_device(self, kind: str, host: str, user: str, password: str, message: str, image: str = "") -> None:
         with self._device_lock:
             if self._device_state == "running":
                 return
@@ -413,34 +498,47 @@ class DesktopApp:
             self._device_message = message
             self._device_error = ""
             self._device_dest = ""
+            self._device_version = ""
+            self._device_kind = kind
+            self._device_host = host
         self._set_device_busy(True)
-        self.status_var.set(message)
-        threading.Thread(target=self._device_worker, args=(kind, host, user, password), daemon=True).start()
+        self._set_status(message)
+        threading.Thread(target=self._device_worker, args=(kind, host, user, password, image), daemon=True).start()
         self.root.after(200, self._poll_device)
 
-    def _device_worker(self, kind: str, host: str, user: str, password: str) -> None:
+    def _device_worker(self, kind: str, host: str, user: str, password: str, image: str) -> None:
         try:
-            if kind == "connect":
-                text = check_device(host, user, password)
-                dest = ""
-            else:
-                def progress(text: str) -> None:
-                    with self._device_lock:
-                        self._device_message = text
+            def progress(text: str) -> None:
+                with self._device_lock:
+                    self._device_message = text
 
+            dest = ""
+            version = ""
+            if kind == "connect":
+                version = read_chassis_version(host, user, password)
+                text = f"已连接 {host}，机框版本 {version}"
+            elif kind == "fetch":
                 folder, count = fetch_logs(host, user, password, progress)
                 dest = str(folder)
                 text = f"已获取 {count} 个文件到 {folder}"
+            elif kind == "push":
+                remote = push_image(host, user, password, image, progress)
+                text = f"已推送到 {remote}"
+            else:
+                command = start_upgrade(host, user, password, image)
+                text = f"已下发升级：{command}"
             with self._device_lock:
                 self._device_state = "ready"
                 self._device_message = text
                 self._device_dest = dest
+                self._device_version = version
                 self._device_error = ""
         except Exception as exc:  # noqa: BLE001 - shown in the window
+            failed = {"connect": "连接失败", "fetch": "获取日志失败", "push": "推送失败"}.get(kind, "升级失败")
             with self._device_lock:
                 self._device_state = "error"
                 self._device_error = str(exc)
-                self._device_message = "连接失败" if kind == "connect" else "获取日志失败"
+                self._device_message = failed
 
     def _poll_device(self) -> None:
         with self._device_lock:
@@ -448,24 +546,65 @@ class DesktopApp:
             message = self._device_message
             error = self._device_error
             dest = self._device_dest
+            version = self._device_version
         if state == "running":
-            self.status_var.set(message)
+            self._set_status(message)
             self.root.after(200, self._poll_device)
             return
         self._set_device_busy(False)
         if state == "error":
-            self.status_var.set(error or message)
+            self._set_status(error or message)
             messagebox.showerror("设备", error or message)
             with self._device_lock:
                 self._device_state = "idle"
             return
         if state == "ready":
-            self.status_var.set(message)
             with self._device_lock:
                 self._device_state = "idle"
                 self._device_dest = ""
+                kind = self._device_kind
+                host = self._device_host
+            if kind == "connect":
+                self._set_link(host, version)
+                self._set_status("")
+            else:
+                self._set_status(message)
             if dest:
                 self.analyze(dest)
+
+    def pick_image(self) -> None:
+        chosen = filedialog.askopenfilename(
+            title="选择升级包",
+            initialdir=self.initial_dir(),
+            filetypes=[("升级包", "*.img"), ("全部文件", "*.*")],
+        )
+        if chosen:
+            self.image_var.set(chosen)
+
+    def push_device_image(self) -> None:
+        host, user, password = self._device_login()
+        if not host:
+            messagebox.showwarning("推送", "请填写设备 IP")
+            return
+        if not self.image_var.get().strip():
+            messagebox.showwarning("推送", "请选择升级包")
+            return
+        name = Path(self.image_var.get().strip()).name
+        self._start_device("push", host, user, password, f"正在把 {name} 推送到 /root …", self.image_var.get().strip())
+
+    def upgrade_device(self) -> None:
+        host, user, password = self._device_login()
+        image = self.image_var.get().strip()
+        if not host:
+            messagebox.showwarning("升级", "请填写设备 IP")
+            return
+        if not image:
+            messagebox.showwarning("升级", "请选择升级包")
+            return
+        name = Path(image).name
+        if not messagebox.askyesno("升级", f"将在 {host} 上用 /root/{name} 执行 updateEngine 并重启。继续？"):
+            return
+        self._start_device("upgrade", host, user, password, f"正在下发升级 {name} …", image)
 
     def pick_file(self) -> None:
         chosen = filedialog.askopenfilename(
@@ -481,7 +620,7 @@ class DesktopApp:
         self.group = False
         self.offset = 0
         self.summary = None
-        self.status_var.set("正在分析…")
+        self._set_status("正在分析…")
         self.path_var.set(path)
         self._clear_tree()
         self.engine.start(path)
@@ -490,11 +629,11 @@ class DesktopApp:
     def _poll(self) -> None:
         state, message, error, _analysis = self.engine.snapshot()
         if state == "running":
-            self.status_var.set(message)
+            self._set_status(message)
             self.root.after(200, self._poll)
             return
         if state == "error":
-            self.status_var.set(error or "分析失败")
+            self._set_status(error or "分析失败")
             messagebox.showerror("分析失败", error or "分析失败")
             return
         if state == "ready":
@@ -530,7 +669,7 @@ class DesktopApp:
         if summary.get("mode") == "file" and files:
             shown = files[0]["path"]
         self.path_var.set(f"{mode}  {shown}  {summary.get('start') or '—'} 至 {summary.get('end') or '—'}")
-        self.status_var.set(f"{summary.get('file_count', 0)} 个文件 · {summary.get('line_count', 0):,} 行 · {summary.get('elapsed', 0)} 秒")
+        self._set_status(f"{summary.get('file_count', 0)} 个文件 · {summary.get('line_count', 0):,} 行 · {summary.get('elapsed', 0)} 秒")
         for child in self.cards.winfo_children():
             child.destroy()
         stats = summary.get("stats") or {}
@@ -669,7 +808,7 @@ class DesktopApp:
             data["rows"],
         )
         if not data["rows"] and self.summary and not self.summary.get("event_count"):
-            self.status_var.set("没有抽出控制、告警或状态变化。周期日志写在分析说明里。")
+            self._set_status("没有抽出控制、告警或状态变化。周期日志写在分析说明里。")
 
     def _filter_groups(self, rows: list[dict]) -> list[dict]:
         needle = self.query_var.get().strip().lower()

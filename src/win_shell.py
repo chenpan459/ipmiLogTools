@@ -14,6 +14,11 @@ def enable_windows_dpi() -> None:
     if sys.platform != "win32":
         return
     try:
+        # 不设置这个 ID 时，任务栏一直用 python.exe 或打包器默认图标。
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("CHMC.LogAnalyzer")
+    except Exception:
+        pass
+    try:
         ctypes.windll.shcore.SetProcessDpiAwareness(2)
     except Exception:
         try:
