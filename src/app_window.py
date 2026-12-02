@@ -713,7 +713,7 @@ class DesktopApp:
             self.fru_output.insert("end", text)
 
     def _apply_blade_fields(self, text: str) -> None:
-        fields = parse_fru_fields(text)
+        fields = parse_fru_fields(text, prefer="board")
         for key, variable in (
             ("mfg", self.blade_mfg_var),
             ("pname", self.blade_pname_var),

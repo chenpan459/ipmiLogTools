@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import shlex
 import stat
@@ -211,10 +212,44 @@ def chassis_fru_write_command(mfg: str, pname: str, serial: str, atag: str, mac1
     ])
 
 
-def parse_fru_fields(text: str) -> dict[str, str]:
+def parse_fru_fields(text: str, prefer: str = "product") -> dict[str, str]:
+    """从读取输出里取出厂家、产品名、序列号、资产标签和 MAC。"""
+    keys = ("mfg", "pname", "serial", "atag", "mac1", "mac2")
     found: dict[str, str] = {}
+    start = text.find("{")
+    end = text.rfind("}")
+    if start >= 0 and end > start:
+        try:
+            data = json.loads(text[start:end + 1])
+        except json.JSONDecodeError:
+            data = None
+        if isinstance(data, dict):
+            named = [name for name in ("board", "product") if isinstance(data.get(name), dict)]
+            if prefer in named:
+                named.remove(prefer)
+                named.insert(0, prefer)
+            sources = [data[name] for name in named]
+            sources.extend(
+                value for value in data.values()
+                if isinstance(value, dict) and value not in sources
+            )
+            sources.append(data)
+            for source in sources:
+                for key in keys:
+                    if key in found:
+                        continue
+                    value = source.get(key)
+                    if isinstance(value, (dict, list)) or value is None:
+                        continue
+                    text_value = str(value).strip()
+                    if text_value:
+                        found[key] = text_value
+            if found:
+                return found
     for key, value in _FRU_FIELD.findall(text):
-        found[key.lower()] = value
+        cleaned = value.strip().strip(",").strip("\"'")
+        if cleaned and key.lower() not in found:
+            found[key.lower()] = cleaned
     return found
 
 
