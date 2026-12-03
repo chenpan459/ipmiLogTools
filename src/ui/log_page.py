@@ -207,8 +207,13 @@ class LogPage:
                 "files": analysis.files,
                 "event_count": len(analysis.events),
                 "issue_count": len(analysis.issues),
+                "issue_group_count": len(analysis.issue_groups),
+                "warn_group_count": sum(1 for group in analysis.issue_groups if group["level"] != "E"),
+                "error_group_count": sum(1 for group in analysis.issue_groups if group["level"] == "E"),
                 "alert_group_count": len(analysis.alert_groups),
                 "fru_read_group_count": len(analysis.fru_read_groups),
+                "power_group_count": len(analysis.power_groups),
+                "power_fail_count": sum(1 for g in analysis.power_groups if g.get("failed")),
             }
             self._render_summary()
             self.reload(reset=True)
@@ -225,21 +230,24 @@ class LogPage:
         for child in self.cards.winfo_children():
             child.destroy()
         stats = summary.get("stats") or {}
-        levels = summary.get("levels") or {}
         cards = [
             ("power", "电源控制", summary.get("counts", {}).get("power", 0)),
             ("led", "定位灯", stats.get("led_off", 0) + stats.get("led_flash", 0) + stats.get("led_other", 0)),
             ("emu", "编码卡", stats.get("emu", 0)),
             ("fru_read", "FRU读取", summary.get("fru_read_group_count") or 0),
+            ("blade_power", "开机未到S0" if summary.get("power_fail_count") else "刀片电源",
+             summary.get("power_fail_count") or summary.get("power_group_count") or 0),
             ("alert", "告警", summary.get("alert_group_count") or 0),
-            ("issue", "警告", levels.get("W", 0)),
-            ("issue", "错误", levels.get("E", 0)),
+            ("issue", "警告", summary.get("warn_group_count") or 0),
+            ("issue", "错误", summary.get("error_group_count") or 0),
         ]
         card_look = {
             "电源控制": ("power", "amber"),
             "定位灯": ("led", "blue"),
             "编码卡": ("emu", "violet"),
             "FRU读取": ("fruread", "green"),
+            "刀片电源": ("power", "amber"),
+            "开机未到S0": ("power", "red"),
             "告警": ("alert", "red"),
             "警告": ("warn", "amber"),
             "错误": ("error", "red"),
@@ -266,7 +274,7 @@ class LogPage:
 
     def set_cat(self, cat: str) -> None:
         self.cat = cat
-        self.group = cat in ("alert", "issue", "fru_read")
+        self.group = cat in ("alert", "issue", "fru_read", "blade_power")
         self.offset = 0
         if self.summary:
             self._render_summary()
@@ -300,7 +308,7 @@ class LogPage:
         _state, _message, _error, analysis = self.app.engine.snapshot()
         if analysis is None:
             return
-        if self.cat in ("alert", "issue", "fru_read"):
+        if self.cat in ("alert", "issue", "fru_read", "blade_power"):
             self.detail_btn.configure(text="展开明细" if self.group else "回到汇总")
             if not self.detail_btn.winfo_ismapped():
                 self.detail_btn.pack(side="left", padx=4, before=self.file_box)
@@ -331,6 +339,20 @@ class LogPage:
                     (row["target"], f"{row['fail']:,}", f"{row['ok']:,}",
                      row.get("reason") or row.get("last_action") or "",
                      row.get("ts") or "", f"{row['file']}:{row['line']}")
+                    for row in rows
+                ],
+                rows,
+            )
+            return
+        if self.group and self.cat == "blade_power":
+            rows = self._filter_groups(analysis.power_groups)
+            self.total = len(rows)
+            self.pager_var.set(f"{len(rows):,} 个槽位")
+            self._show_rows(
+                ("槽位", "状态", "功耗变化", "结论", "时间", "位置"),
+                [
+                    (row["target"], row.get("state") or "", row.get("power") or "",
+                     row.get("conclusion") or "", row.get("ts") or "", f"{row['file']}:{row['line']}")
                     for row in rows
                 ],
                 rows,
@@ -394,9 +416,9 @@ class LogPage:
         self._clear_tree()
         tree = ttk.Treeview(self.table_frame, columns=columns, show="headings", selectmode="browse")
         for name in columns:
-            width = 360 if name in ("操作", "代表原文") else 160 if name in ("时间", "位置", "对象") else 80
+            width = 420 if name in ("操作", "代表原文", "结论") else 180 if name in ("时间", "位置", "对象", "功耗变化", "状态") else 80
             tree.heading(name, text=name)
-            tree.column(name, width=width, minwidth=60, stretch=name in ("操作", "代表原文", "对象"))
+            tree.column(name, width=width, minwidth=60, stretch=name in ("操作", "代表原文", "对象", "结论"))
         tree.tag_configure("E", foreground=RED)
         tree.tag_configure("W", foreground=AMBER)
         tree.tag_configure("I", foreground=BLUE)

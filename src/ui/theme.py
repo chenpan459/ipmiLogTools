@@ -36,6 +36,7 @@ TONES = {
 PILLS = [
     ("key", "关键操作"),
     ("power", "电源控制"),
+    ("blade_power", "刀片电源"),
     ("led", "定位灯"),
     ("emu", "编码卡"),
     ("fru", "FRU执行"),

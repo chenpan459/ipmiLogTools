@@ -34,6 +34,7 @@ CAT_LABEL = {
     "fru": "FRU执行",
     "fru_read": "FRU读取",
     "power_state": "电源状态",
+    "blade_power": "刀片电源",
     "present": "在位",
     "as": "主备",
     "link": "DMS链路",
@@ -76,6 +77,10 @@ RX_FRU_TIMEOUT = re.compile(r"slot#(\d+)\s+\(S(\d+)\)\s+fru read timeout")
 RX_FRU_PRODUCT = re.compile(r"slot#(\d+)\s+\(S(\d+)\)\s+FRU product area parse failed")
 RX_FRU_SIZE = re.compile(r"slot#(\d+)\s+\(S(\d+)\)\s+FRU size:\s*(\d+)")
 RX_STATE = re.compile(r"slot#(\d+)\s+\(S(\d+)\)\s+power state\s+->\s+(\w+)")
+RX_HOLD = re.compile(r"slot#(\d+)\s+\(S(\d+)\)\s+(\w+),\s*ignore new state:\s*(\d+)")
+RX_PWR_USAGE = re.compile(
+    r"slot#(\d+)\s+\(S(\d+)\)\s+brd power:\s*V=([0-9.]+)\s+I=([0-9.]+)\s+P=([0-9.]+)"
+)
 RX_PRESENT = re.compile(r"slot#(\d+)\s+\(S(\d+)\)\s+(present|absent)")
 RX_ALERT = re.compile(r"(\S+)\s+send alert id=(\d+)\s+val=(\S+)\s+clear=(\d+)")
 RX_PWR_ALERT = re.compile(
@@ -103,6 +108,24 @@ SIG_NUM = re.compile(r"\d+")
 
 def power_cn(word: str) -> str:
     return POWER_WORD.get(word, word)
+
+
+def state_name(code: str, word: str = "") -> str:
+    """把传感器状态码说成人能看懂的电源状态。S6 是 BIOS 启动中，不是已经开机。"""
+    names = {
+        "0": "S0 已开机",
+        "5": "S5 下电",
+        "6": "S6 BIOS启动中",
+        "7": "S7",
+        "10": "S10 启动中",
+        "11": "S11",
+        "255": "未知",
+    }
+    if code in names:
+        return names[code]
+    if word:
+        return f"S{code} {power_cn(word)}"
+    return f"S{code}"
 
 
 def classify(func: str, level: str, msg: str) -> list[dict]:
@@ -138,7 +161,7 @@ def classify(func: str, level: str, msg: str) -> list[dict]:
         chassis, real, typ = m.groups()
         return [_op(
             "emu",
-            f"编码卡控制：机箱槽位 {chassis} → FRU槽位 {real}，类型 {typ}",
+            f"机箱槽位 {chassis} / FRU槽位 {real} 设置工作模式 {typ}",
             f"机箱槽位 {chassis} / FRU槽位 {real}",
             "已下发",
             "emu",
@@ -182,7 +205,14 @@ def classify(func: str, level: str, msg: str) -> list[dict]:
         if not m:
             return [_raw("fru", msg, "", "已接受")]
         slot, _s, action = m.groups()
-        return [_op("fru", f"FRU槽位 {slot} 接受{power_cn(action)}", f"FRU槽位 {slot}", "已接受", "fru_accept")]
+        return [_op(
+            "fru",
+            f"FRU槽位 {slot} 接受{power_cn(action)}",
+            f"FRU槽位 {slot}",
+            "已接受",
+            "fru_accept",
+            extra={"slot": int(slot), "action": action, "phase": "accept"},
+        )]
 
     if func == "pwr_ctrl_check":
         m = RX_PWR_CHECK.search(msg)
@@ -193,14 +223,15 @@ def classify(func: str, level: str, msg: str) -> list[dict]:
             action = action[3:]
         name = power_cn(action)
         target = f"FRU槽位 {slot}"
+        extra = {"slot": int(slot), "action": action, "phase": outcome}
         if outcome == "done":
-            return [_op("fru", f"{target} {name}完成", target, "已完成", "fru_done")]
+            return [_op("fru", f"{target} {name}完成", target, "已完成", "fru_done", extra=extra)]
         if outcome == "timeout":
             which = f"，第 {retry} 次查询电源" if retry else ""
-            return [_op("fru", f"{target} {name}超时{which}", target, "超时", "fru_timeout")]
+            return [_op("fru", f"{target} {name}超时{which}", target, "超时", "fru_timeout", extra=extra)]
         if outcome == "failed after retry":
-            return [_op("fru", f"{target} {name}重试后失败", target, "重试后失败", "fru_fail")]
-        return [_op("fru", f"{target} {name}启动失败", target, "启动失败", "fru_boot_fail")]
+            return [_op("fru", f"{target} {name}重试后失败", target, "重试后失败", "fru_fail", extra=extra)]
+        return [_op("fru", f"{target} {name}启动失败", target, "启动失败", "fru_boot_fail", extra=extra)]
 
     if func == "bmc_fru_cache":
         m = RX_FRU_HEADER.search(msg)
@@ -272,19 +303,60 @@ def classify(func: str, level: str, msg: str) -> list[dict]:
             return [_raw("emu", msg, "", "已应答")]
         slot, _s, how = m.groups()
         result = "已应答" if how == "ok" else how
-        return [_op("emu", f"FRU槽位 {slot} 编码卡控制{result}", f"FRU槽位 {slot}", result, "emu_reply")]
+        return [_op("emu", f"FRU槽位 {slot} 工作模式设置{result}", f"FRU槽位 {slot}", result, "emu_reply")]
 
     if func == "brd_power_state_change":
         m = RX_STATE.search(msg)
         if not m:
             return [_raw("power_state", msg, "", "")]
         slot, code, state = m.groups()
+        label = state_name(code, state)
         return [_op(
             "power_state",
-            f"FRU槽位 {slot} 电源变为{power_cn(state)}",
-            f"FRU槽位 {slot} · S{code}",
+            f"FRU槽位 {slot} 电源变为{power_cn(state)}（{label}）",
+            f"FRU槽位 {slot} · {label}",
             power_cn(state),
             f"state_{state}",
+            extra={"slot": int(slot), "code": code, "word": state, "phase": "state"},
+        )]
+
+    if func == "brd_power_state_cmp":
+        m = RX_HOLD.search(msg)
+        if not m:
+            return []
+        slot, _cur, word, held = m.groups()
+        label = state_name(held, word)
+        return [_op(
+            "blade_power",
+            f"FRU槽位 {slot} {power_cn(word)}，停在 {label}",
+            f"FRU槽位 {slot}",
+            "保持",
+            "boot_hold",
+            listed=False,
+            extra={"slot": int(slot), "code": held, "word": word, "phase": "hold"},
+        )]
+
+    if func == "brd_pwr_usage_on_reply":
+        m = RX_PWR_USAGE.search(msg)
+        if not m:
+            return []
+        slot, code, volts, amps, watts = m.groups()
+        label = state_name(code)
+        return [_op(
+            "blade_power",
+            f"FRU槽位 {slot} 功耗 {watts}W（{label}）",
+            f"FRU槽位 {slot}",
+            f"{watts}W",
+            "power_sample",
+            listed=False,
+            extra={
+                "slot": int(slot),
+                "code": code,
+                "volts": float(volts),
+                "amps": float(amps),
+                "watts": float(watts),
+                "phase": "sample",
+            },
         )]
 
     if func == "slot_present_set":
@@ -436,13 +508,14 @@ def _chassis_title(model: str, name: str, dms_lo: str | None, dms_hi: str | None
     return title
 
 
-def _op(cat, title, target, result, stat, extra=None) -> dict:
+def _op(cat, title, target, result, stat, extra=None, listed=True) -> dict:
     item = {
         "cat": cat,
         "title": title,
         "target": target,
         "result": result,
         "stat": stat,
+        "listed": listed,
     }
     if extra:
         item["extra"] = extra

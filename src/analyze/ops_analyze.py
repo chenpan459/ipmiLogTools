@@ -21,6 +21,7 @@ from analyze.log_classify import (
     SIG_NUM,
     STATE_CATS,
     classify,
+    state_name,
 )
 
 MONTHS = {
@@ -70,6 +71,7 @@ class Analysis:
     allowed: set[str] = field(default_factory=set)
     levels: dict = field(default_factory=dict)
     periodic: dict = field(default_factory=dict)
+    power_groups: list[dict] = field(default_factory=list)
 
 
 class YearClock:
@@ -184,6 +186,17 @@ def _signature(msg: str) -> str:
     return SIG_NUM.sub("N", text)
 
 
+def _counts_as_issue(func: str, msg: str) -> bool:
+    """重复的开机等待和状态码名称不另算异常，避免把同一次等待加成很大的数字。"""
+    if func == "brd_power_state_cmp" and "ignore new state" in msg:
+        return False
+    if func == "pwr_state_str" and msg.startswith("unknown state"):
+        return False
+    if func == "pwr_ctrl_check" and "timeout" in msg:
+        return False
+    return True
+
+
 def analyze(path: str | Path, today: date | None = None, progress=None) -> Analysis:
     started = datetime.now()
     mode, root, paths = collect_inputs(Path(path))
@@ -210,6 +223,7 @@ def analyze(path: str | Path, today: date | None = None, progress=None) -> Analy
     alert_acc: dict[tuple[str, str], dict] = {}
     fru_read_acc: dict[str, dict] = {}
     issue_acc: dict[str, dict] = {}
+    power_acc: dict[int, dict] = {}
     first_error: dict | None = None
 
     total_files = len(edges)
@@ -252,6 +266,11 @@ def analyze(path: str | Path, today: date | None = None, progress=None) -> Analy
                     elif dms_to_phy:
                         spec["title"] = _with_dms_slot(spec["title"], dms_to_phy, phy_to_dms)
                         spec["target"] = _with_dms_slot(spec["target"], dms_to_phy, phy_to_dms)
+                    _absorb_power(power_acc, spec, ts, level, edge.name, lineno, str(edge.path), func, analysis.events, counts)
+                    if not spec.get("listed", True):
+                        if spec.get("stat"):
+                            stats[spec["stat"]] += 1
+                        continue
                     event = {
                         "ts": ts,
                         "level": level,
@@ -331,7 +350,7 @@ def analyze(path: str | Path, today: date | None = None, progress=None) -> Analy
                         group["path"] = str(edge.path)
                         group["func"] = func
                         group["title"] = spec["title"]
-                if level in ("W", "E"):
+                if level in ("W", "E") and _counts_as_issue(func, msg):
                     issue = {
                         "ts": ts,
                         "level": level,
@@ -390,6 +409,7 @@ def analyze(path: str | Path, today: date | None = None, progress=None) -> Analy
     )
     analysis.fru_read_groups = sorted(fru_read_acc.values(), key=lambda g: _slot_num(g["target"]))
     analysis.issue_groups = sorted(issue_acc.values(), key=lambda g: (g["level"] != "E", -g["count"]))
+    analysis.power_groups = _power_groups(power_acc)
     if analysis.files:
         started_at = next((f["start"] for f in analysis.files if f["start"]), "")
         ended_at = next((f["end"] for f in reversed(analysis.files) if f["end"]), "")
@@ -398,6 +418,210 @@ def analyze(path: str | Path, today: date | None = None, progress=None) -> Analy
     analysis.brief = _brief(analysis, first_error)
     analysis.elapsed = (datetime.now() - started).total_seconds()
     return analysis
+
+
+def _watts(value: float | None) -> str:
+    if value is None:
+        return "—"
+    return f"{value:.1f}W"
+
+
+def _power_track(acc: dict[int, dict], slot: int) -> dict:
+    track = acc.get(slot)
+    if track is None:
+        track = {
+            "slot": slot,
+            "code": "",
+            "word": "",
+            "last_w": None,
+            "emit_w": None,
+            "emit_code": "",
+            "min_w": None,
+            "max_w": None,
+            "samples": 0,
+            "episode_lo": None,
+            "episode_hi": None,
+            "accepted": False,
+            "booting": False,
+            "held": "",
+            "failed": False,
+            "told": False,
+            "ts": "",
+            "file": "",
+            "line": 0,
+            "path": "",
+            "func": "",
+            "anchor": None,
+        }
+        acc[slot] = track
+    return track
+
+
+def _place(track: dict, ts: str, file_name: str, lineno: int, path: str, func: str) -> None:
+    track["ts"] = ts
+    track["file"] = file_name
+    track["line"] = lineno
+    track["path"] = path
+    track["func"] = func
+
+
+def _emit_power(
+    events: list[dict], counts: Counter[str], ts: str, level: str,
+    file_name: str, lineno: int, path: str, func: str,
+    title: str, target: str, result: str, detail: str,
+) -> None:
+    events.append({
+        "ts": ts,
+        "level": level,
+        "cat": "blade_power",
+        "cat_label": CAT_LABEL.get("blade_power", "刀片电源"),
+        "title": title,
+        "target": target,
+        "result": result,
+        "detail": detail,
+        "func": func,
+        "file": file_name,
+        "line": lineno,
+        "path": path,
+    })
+    counts["blade_power"] += 1
+
+
+def _note_watts(track: dict, watts: float, booting: bool) -> None:
+    track["last_w"] = watts
+    track["samples"] += 1
+    track["min_w"] = watts if track["min_w"] is None else min(track["min_w"], watts)
+    track["max_w"] = watts if track["max_w"] is None else max(track["max_w"], watts)
+    if booting or track["booting"]:
+        if track["episode_lo"] is None:
+            track["episode_lo"] = watts
+        track["episode_hi"] = watts if track["episode_hi"] is None else max(track["episode_hi"], watts)
+
+
+def _absorb_power(
+    acc: dict[int, dict], spec: dict, ts: str, level: str,
+    file_name: str, lineno: int, path: str, func: str,
+    events: list[dict], counts: Counter[str],
+) -> None:
+    extra = spec.get("extra") or {}
+    slot = extra.get("slot")
+    if not isinstance(slot, int):
+        return
+    phase = extra.get("phase")
+    track = _power_track(acc, slot)
+    _place(track, ts, file_name, lineno, path, func)
+    target = f"FRU槽位 {slot}"
+    action = str(extra.get("action") or "")
+    if phase == "accept" and action in {"on", "wakeup"}:
+        track["accepted"] = True
+        track["booting"] = True
+        track["failed"] = False
+        track["told"] = False
+        if track["last_w"] is not None:
+            track["episode_lo"] = track["last_w"]
+            track["episode_hi"] = track["last_w"]
+        return
+    if phase == "state":
+        code = str(extra.get("code") or "")
+        word = str(extra.get("word") or "")
+        track["code"] = code
+        track["word"] = word
+        if word == "booting" or code == "10":
+            track["booting"] = True
+            if track["last_w"] is not None and track["episode_lo"] is None:
+                track["episode_lo"] = track["last_w"]
+                track["episode_hi"] = track["last_w"]
+        elif word == "on" or code == "0":
+            track["booting"] = False
+            track["failed"] = False
+            track["held"] = ""
+        elif word in {"off", "sleep", "hibernate"} or code == "5":
+            track["booting"] = False
+        return
+    if phase == "hold":
+        held = str(extra.get("code") or "")
+        track["held"] = held
+        track["code"] = held
+        track["word"] = str(extra.get("word") or track["word"])
+        track["booting"] = True
+        return
+    if phase == "sample":
+        watts = float(extra["watts"])
+        code = str(extra.get("code") or "")
+        prev = track["emit_code"]
+        booting = track["booting"] or code in {"6", "7", "10"}
+        _note_watts(track, watts, booting)
+        changed = track["emit_w"] is None or prev != code or (
+            booting and abs(watts - float(track["emit_w"])) >= 20
+        )
+        if changed:
+            label = state_name(code, track["word"])
+            if track["emit_w"] is None:
+                title = f"{target} 功耗 {_watts(watts)}（{label}）"
+            else:
+                title = f"{target} 功耗 {_watts(track['emit_w'])} → {_watts(watts)}（{label}）"
+            _emit_power(events, counts, ts, "I", file_name, lineno, path, func, title, target, _watts(watts), spec.get("title") or title)
+            track["emit_w"] = watts
+            track["emit_code"] = code
+        if code:
+            track["code"] = code
+        return
+    if phase in {"failed after retry", "boot failed"} and action in {"on", "wakeup"} and not track["told"]:
+        track["failed"] = True
+        track["booting"] = False
+        track["told"] = True
+        track["anchor"] = {"ts": ts, "file": file_name, "line": lineno, "path": path, "func": func}
+        lo = track["episode_lo"] if track["episode_lo"] is not None else track["min_w"]
+        hi = track["episode_hi"] if track["episode_hi"] is not None else track["max_w"]
+        held = state_name(track["held"] or track["code"] or "6", "booting")
+        title = f"{target} 开机已接受，停在 {held}，功耗 {_watts(lo)} → {_watts(hi)}，未进入 S0"
+        _emit_power(events, counts, ts, "W", file_name, lineno, path, func, title, target, "未进入 S0", title)
+
+
+def _power_groups(acc: dict[int, dict]) -> list[dict]:
+    groups = []
+    for slot in sorted(acc):
+        track = acc[slot]
+        if track["samples"] == 0 and not track["code"] and not track["accepted"]:
+            continue
+        code = track["held"] if track["failed"] and track["held"] else track["code"]
+        word = "booting" if track["failed"] and track["held"] else track["word"]
+        state = state_name(code, word) if code else (power_cn(word) if word else "未知")
+        if track["min_w"] is not None and track["max_w"] is not None and abs(track["max_w"] - track["min_w"]) >= 5:
+            power = f"{_watts(track['min_w'])} → {_watts(track['max_w'])}"
+        else:
+            power = _watts(track["last_w"])
+        if track["failed"]:
+            lo = track["episode_lo"] if track["episode_lo"] is not None else track["min_w"]
+            hi = track["episode_hi"] if track["episode_hi"] is not None else track["max_w"]
+            power = f"{_watts(lo)} → {_watts(hi)}"
+            conclusion = f"开机已接受，停在 {state}，功耗 {power}，未进入 S0"
+            level = "W"
+        elif code == "0" or word == "on":
+            conclusion = f"已开机，功耗 {power}"
+            level = "I"
+        elif code == "5" or word == "off":
+            conclusion = f"下电，功耗 {power}"
+            level = "I"
+        else:
+            conclusion = f"{state}，功耗 {power}"
+            level = "I"
+        place = track["anchor"] or track
+        groups.append({
+            "target": f"FRU槽位 {slot}",
+            "state": state,
+            "power": power,
+            "conclusion": conclusion,
+            "failed": track["failed"],
+            "level": level,
+            "ts": place.get("ts") or track["ts"],
+            "file": place.get("file") or track["file"],
+            "line": place.get("line") or track["line"],
+            "path": place.get("path") or track["path"],
+            "func": place.get("func") or track["func"],
+            "title": conclusion,
+        })
+    return groups
 
 
 def _brief(analysis: Analysis, first_error: dict | None) -> list[str]:
@@ -424,7 +648,7 @@ def _brief(analysis: Analysis, first_error: dict | None) -> list[str]:
             f"其他动作 {s.get('led_other', 0):,}。"
         )
     if s.get("emu"):
-        lines.append(f"编码卡控制下发 {s.get('emu', 0):,} 次。")
+        lines.append(f"编码卡设置工作模式 {s.get('emu', 0):,} 次。")
     chassis = []
     for event in analysis.events:
         if event.get("cat") == "process" and str(event.get("title", "")).startswith("识别机箱"):
@@ -438,6 +662,11 @@ def _brief(analysis: Analysis, first_error: dict | None) -> list[str]:
             for g in analysis.fru_read_groups
         ]
         lines.append("FRU 读取按槽位汇总：" + "；".join(bits) + "。")
+    stuck = [g for g in analysis.power_groups if g.get("failed")]
+    if stuck:
+        lines.append("刀片电源：" + "；".join(f"{g['target']} {g['conclusion']}" for g in stuck) + "。")
+    elif analysis.power_groups:
+        lines.append(f"刀片电源已按 {len(analysis.power_groups)} 个槽位汇总状态和功耗。")
     if analysis.alert_groups or c.get("threshold"):
         parts = []
         if analysis.alert_groups:
@@ -476,15 +705,15 @@ def _brief(analysis: Analysis, first_error: dict | None) -> list[str]:
     if analysis.periodic:
         parts = [f"{name} {count:,}" for name, count in analysis.periodic.items()]
         lines.append("周期日志未逐条展开：" + "，".join(parts) + "。")
-    warns = analysis.levels.get("W", 0)
-    errors = analysis.levels.get("E", 0)
-    if first_error:
+    kinds = len(analysis.issue_groups)
+    errors = sum(1 for group in analysis.issue_groups if group["level"] == "E")
+    if kinds:
+        lines.append(f"异常 {kinds} 种，其中错误 {errors} 种。相同内容合并成一种。")
+    elif first_error:
         lines.append(
-            f"错误 {errors:,} 条。首条 {first_error['ts']} {first_error['file']}:{first_error['line']} "
+            f"首条错误 {first_error['ts']} {first_error['file']}:{first_error['line']} "
             f"{first_error['func']}：{first_error['msg']}"
         )
-    elif warns:
-        lines.append(f"警告 {warns:,} 条，没有错误。")
     lines.append("机箱槽位和 FRU 槽位按日志原文分开显示。")
     if analysis.skipped:
         lines.append("已跳过疑似二进制文件：" + "、".join(analysis.skipped))
@@ -574,9 +803,13 @@ def summary_dict(analysis: Analysis) -> dict:
         "periodic": analysis.periodic,
         "event_count": len(analysis.events),
         "issue_count": len(analysis.issues),
+        "issue_group_count": len(analysis.issue_groups),
+        "warn_group_count": sum(1 for group in analysis.issue_groups if group["level"] != "E"),
+        "error_group_count": sum(1 for group in analysis.issue_groups if group["level"] == "E"),
         "alert_group_count": len(analysis.alert_groups),
         "fru_read_group_count": len(analysis.fru_read_groups),
-        "issue_group_count": len(analysis.issue_groups),
+        "power_group_count": len(analysis.power_groups),
+        "power_fail_count": sum(1 for g in analysis.power_groups if g.get("failed")),
     }
 
 
@@ -585,7 +818,7 @@ def self_test() -> None:
         ("handle_ctrl_power", "I", "ctrl power, type: 0, chassis slot: 4, action: wakeup", "机箱槽位 4 唤醒"),
         ("handle_ctrl_locate_led", "I", "ctrl locate led, slot: 1, action: 2", "定位灯闪烁"),
         ("handle_ctrl_locate_led", "I", "ctrl locate led, slot: 3, action: 0", "定位灯关闭"),
-        ("handle_encoding_card_ctrl", "I", "encoding_card_ctrl chassis slot: 3 -> real 5, type: 4", "FRU槽位 5"),
+        ("handle_encoding_card_ctrl", "I", "encoding_card_ctrl chassis slot: 3 -> real 5, type: 4", "设置工作模式 4"),
         ("brd_fru_ctrl", "W", "slot#1 (S6) fru ctrl <bc wakeup> rejected: 1102ms since last <bc wakeup> (min 5000)", "被拒绝"),
         ("bmc_fru_cache", "E", "slot#8 (S255) Unknown header version 0x0f", "FRU槽位 8 读取失败"),
         ("bmc_fru_read", "D", "slot#8 (S255) request: offs=0, cnt=8", None),
@@ -596,6 +829,8 @@ def self_test() -> None:
         ("brd_fru_print", "I", " product: BC-I3-13100-M128-D2T-B", None),
         ("brd_fru_ctrl", "I", "slot#3 (S10) already at <bc wakeup> target (S10), skip fru ctrl", "跳过"),
         ("brd_power_state_change", "I", "slot#7 (S0) power state -> on", "上电"),
+        ("brd_power_state_cmp", "W", "slot#8 (S6) booting, ignore new state: 6", "停在 S6"),
+        ("brd_pwr_usage_on_reply", "D", "slot#8 (S6) brd power: V=12.2 I=5.0 P=60.6 (netfn=0x3a len=6)", "60.6W"),
         ("pwr_ctrl_check", "I", "slot#3 (S0) <bc wakeup> done", "FRU槽位 3 唤醒完成"),
         ("pwr_ctrl_check", "W", "slot#3 (S10) <bc on> timeout, query power state: retry 6", "FRU槽位 3 上电超时，第 6 次查询电源"),
         ("pwr_ctrl_check", "W", "slot#3 (S10) <bc on> failed after retry", "FRU槽位 3 上电重试后失败"),

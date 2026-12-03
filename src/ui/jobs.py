@@ -26,11 +26,13 @@ def count_for(cat: str, summary: dict) -> int:
     if cat == "state":
         return sum(counts.get(name, 0) for name in STATE_CATS)
     if cat == "issue":
-        return summary.get("issue_count") or 0
+        return summary.get("issue_group_count") or 0
     if cat == "alert":
         return summary.get("alert_group_count") or 0
     if cat == "fru_read":
         return summary.get("fru_read_group_count") or 0
+    if cat == "blade_power":
+        return summary.get("power_group_count") or 0
     return counts.get(cat, 0)
 
 
