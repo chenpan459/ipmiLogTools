@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import tkinter as tk
+import tkinter.font as tkfont
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
@@ -10,6 +11,32 @@ from analyze.ops_analyze import query_rows
 from winutil.win_shell import choose_dropped, open_containing_folder, open_external
 from ui.jobs import action_text, count_for, read_context
 from ui.theme import AMBER, BG, BLUE, HIT, LINE, MUTED, PANEL, PILLS, RED, TEXT
+
+ROW_H = 32
+HEAD_H = 34
+COLUMN_WIDTH = {
+    "操作": 220,
+    "代表原文": 420,
+    "结论": 360,
+    "时间": 168,
+    "位置": 160,
+    "对象": 200,
+    "功耗变化": 150,
+    "状态": 140,
+}
+COLUMN_STRETCH = {"代表原文", "结论", "对象", "位置"}
+# 表头用色块标出列，单元格用同色的浅底，相邻列不会混在一起。
+COLUMN_COLORS = (
+    ("#d6e6f8", "#f4f8fd", "#1d4f91"),
+    ("#d7f0e3", "#f3faf6", "#0b6a3c"),
+    ("#ffe8c4", "#fff8ee", "#8a5600"),
+    ("#e4dcf6", "#f7f4fc", "#5b458f"),
+    ("#d4eeea", "#f2faf8", "#0f6b62"),
+    ("#f8d9d4", "#fdf6f5", "#b42318"),
+    ("#e3eaf1", "#f6f8fb", "#3d4d60"),
+    ("#d9e0f6", "#f4f6fc", "#2c3e78"),
+)
+LEVEL_FG = {"E": RED, "W": AMBER, "I": BLUE, "D": MUTED}
 
 
 class LogPage:
@@ -25,7 +52,10 @@ class LogPage:
         self.row_by_iid: dict[str, dict] = {}
         self.log_state: dict | None = None
         self._search_job: str | None = None
-        self.tree: ttk.Treeview | None = None
+        self.tree: tk.Misc | None = None
+        self._table: dict | None = None
+        self._cell_font: tkfont.Font | None = None
+        self._head_font: tkfont.Font | None = None
         self.frame = tk.Frame(notebook, bg=BG)
         notebook.add(self.frame, text="日志分析", image=app.kit.icon("log"), compound="left")
         log_page = self.frame
@@ -407,47 +437,158 @@ class LogPage:
         return picked
 
     def _clear_tree(self) -> None:
-        if self.tree is not None:
-            self.tree.destroy()
-            self.tree = None
+        for child in self.table_frame.winfo_children():
+            child.destroy()
+        self.tree = None
+        self._table = None
         self.row_by_iid.clear()
 
     def _show_rows(self, columns: tuple[str, ...], values: list[tuple], rows: list[dict]) -> None:
         self._clear_tree()
-        tree = ttk.Treeview(self.table_frame, columns=columns, show="headings", selectmode="browse")
-        for name in columns:
-            width = 420 if name in ("操作", "代表原文", "结论") else 180 if name in ("时间", "位置", "对象", "功耗变化", "状态") else 80
-            tree.heading(name, text=name)
-            tree.column(name, width=width, minwidth=60, stretch=name in ("操作", "代表原文", "对象", "结论"))
-        tree.tag_configure("E", foreground=RED)
-        tree.tag_configure("W", foreground=AMBER)
-        tree.tag_configure("I", foreground=BLUE)
-        tree.tag_configure("D", foreground=MUTED)
-        ybar = ttk.Scrollbar(self.table_frame, orient="vertical", command=tree.yview)
-        xbar = ttk.Scrollbar(self.table_frame, orient="horizontal", command=tree.xview)
-        tree.configure(yscrollcommand=ybar.set, xscrollcommand=xbar.set)
-        tree.grid(row=0, column=0, sticky="nsew")
-        ybar.grid(row=0, column=1, sticky="ns")
-        xbar.grid(row=1, column=0, sticky="ew")
-        self.table_frame.rowconfigure(0, weight=1)
-        self.table_frame.columnconfigure(0, weight=1)
-        self.tree = tree
-        for index, (row, value) in enumerate(zip(rows, values)):
-            iid = str(index)
-            level = str(row.get("level") or "")
-            tree.insert("", "end", iid=iid, values=value, tags=(level,) if level in "EWDI" else ())
-            self.row_by_iid[iid] = row
-        tree.bind("<<TreeviewSelect>>", self._on_select)
+        if self._cell_font is None:
+            self._cell_font = tkfont.Font(font=self.app.ui_font)
+            self._head_font = tkfont.Font(font=(self.app.ui_font[0], self.app.ui_font[1], "bold"))
+        head = tk.Canvas(self.table_frame, bg=PANEL, height=HEAD_H, highlightthickness=0, bd=0)
+        body = tk.Canvas(self.table_frame, bg=PANEL, highlightthickness=0, bd=0)
+        ybar = ttk.Scrollbar(self.table_frame, orient="vertical", command=body.yview)
+        xbar = ttk.Scrollbar(self.table_frame, orient="horizontal")
 
-    def _on_select(self, _event=None) -> None:
-        if self.tree is None:
+        def scroll_x(*args) -> None:
+            head.xview(*args)
+            body.xview(*args)
+
+        def on_x(*args) -> None:
+            xbar.set(*args)
+            head.xview_moveto(args[0])
+
+        xbar.configure(command=scroll_x)
+        body.configure(yscrollcommand=ybar.set, xscrollcommand=on_x)
+        head.grid(row=0, column=0, sticky="ew")
+        body.grid(row=1, column=0, sticky="nsew")
+        ybar.grid(row=1, column=1, sticky="ns")
+        xbar.grid(row=2, column=0, sticky="ew")
+        self.table_frame.rowconfigure(1, weight=1)
+        self.table_frame.columnconfigure(0, weight=1)
+        self.tree = body
+        self._table = {
+            "columns": columns,
+            "values": values,
+            "rows": rows,
+            "selected": None,
+            "widths": [],
+            "head": head,
+            "body": body,
+        }
+        for index, row in enumerate(rows):
+            self.row_by_iid[str(index)] = row
+        body.bind("<Configure>", self._layout_table)
+        body.bind("<Button-1>", self._click_table)
+        body.bind("<MouseWheel>", self._wheel_table)
+        body.bind("<Button-4>", self._wheel_table)
+        body.bind("<Button-5>", self._wheel_table)
+        self._layout_table()
+
+    def _layout_table(self, _event=None) -> None:
+        table = self._table
+        if not table:
             return
-        selected = self.tree.selection()
-        if not selected:
+        width = table["body"].winfo_width()
+        if width <= 1:
             return
-        row = self.row_by_iid.get(selected[0])
-        if row:
-            self.show_log(row["path"], int(row["line"]), row.get("file") or "")
+        columns = table["columns"]
+        bases = [COLUMN_WIDTH.get(name, 72) for name in columns]
+        widths = list(bases)
+        extra = width - sum(bases)
+        stretch = [index for index, name in enumerate(columns) if name in COLUMN_STRETCH]
+        if extra > 0 and stretch:
+            share, remain = divmod(extra, len(stretch))
+            for offset, index in enumerate(stretch):
+                widths[index] += share + (1 if offset < remain else 0)
+        if widths == table["widths"]:
+            return
+        table["widths"] = widths
+        self._paint_table()
+
+    def _paint_table(self) -> None:
+        table = self._table
+        if not table or not table["widths"]:
+            return
+        columns = table["columns"]
+        widths = table["widths"]
+        total_w = sum(widths)
+        head = table["head"]
+        body = table["body"]
+        x0, y0 = body.xview()[0], body.yview()[0]
+        head.delete("all")
+        body.delete("all")
+        x = 0
+        for index, name in enumerate(columns):
+            header, _cell, fg = COLUMN_COLORS[index % len(COLUMN_COLORS)]
+            column_w = widths[index]
+            head.create_rectangle(x, 0, x + column_w, HEAD_H, fill=header, outline="")
+            head.create_text(
+                x + column_w / 2, HEAD_H / 2, text=name, fill=fg, font=self._head_font, anchor="center",
+            )
+            x += column_w
+        for row_index, value in enumerate(table["values"]):
+            level = str(table["rows"][row_index].get("level") or "")
+            text_fg = LEVEL_FG.get(level, TEXT)
+            y = row_index * ROW_H
+            x = 0
+            picked = table["selected"] == row_index
+            for index, cell in enumerate(value):
+                header, cell_bg, _fg = COLUMN_COLORS[index % len(COLUMN_COLORS)]
+                column_w = widths[index]
+                body.create_rectangle(x, y, x + column_w, y + ROW_H, fill=header if picked else cell_bg, outline="")
+                shown = self._fit_cell(str(cell), column_w - 16)
+                body.create_text(
+                    x + column_w / 2, y + ROW_H / 2, text=shown, fill=text_fg,
+                    font=self._cell_font, anchor="center",
+                )
+                x += column_w
+        head.configure(scrollregion=(0, 0, total_w, HEAD_H))
+        body.configure(scrollregion=(0, 0, total_w, max(len(table["values"]) * ROW_H, 1)))
+        body.xview_moveto(x0)
+        body.yview_moveto(y0)
+        head.xview_moveto(x0)
+
+    def _fit_cell(self, text: str, width: int) -> str:
+        font = self._cell_font
+        if font is None or width <= 12 or font.measure(text) <= width:
+            return text
+        ellipsis = "…"
+        lo, hi = 0, len(text)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if font.measure(text[:mid] + ellipsis) <= width:
+                lo = mid
+            else:
+                hi = mid - 1
+        return (text[:lo] + ellipsis) if lo else ellipsis
+
+    def _click_table(self, event) -> None:
+        table = self._table
+        if not table:
+            return
+        y = table["body"].canvasy(event.y)
+        index = int(y // ROW_H)
+        if index < 0 or index >= len(table["rows"]):
+            return
+        table["selected"] = index
+        self._paint_table()
+        row = table["rows"][index]
+        self.show_log(row["path"], int(row["line"]), row.get("file") or "")
+
+    def _wheel_table(self, event) -> None:
+        table = self._table
+        if not table:
+            return
+        if getattr(event, "num", None) == 4:
+            table["body"].yview_scroll(-3, "units")
+        elif getattr(event, "num", None) == 5:
+            table["body"].yview_scroll(3, "units")
+        else:
+            table["body"].yview_scroll(int(-event.delta / 120) or (-1 if event.delta > 0 else 1), "units")
 
     def show_log(self, path: str, line: int, file_name: str) -> None:
         _state, _message, _error, analysis = self.app.engine.snapshot()
