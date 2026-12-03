@@ -18,9 +18,9 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import messagebox
 
-from app_window import DesktopApp
-from ops_analyze import analyze, self_test
-from win_shell import enable_windows_dpi
+from analyze.ops_analyze import analyze, self_test
+from winutil.win_shell import enable_windows_dpi
+from ui.app import DesktopApp
 
 def app_dir() -> Path:
     if getattr(sys, "frozen", False):

@@ -21,13 +21,13 @@ if not defined PY (
 echo Using %PY%
 %PY% -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)"
 if errorlevel 1 (
-  %PY% "%~dp0win_msg.py" old-python
+  %PY% "%~dp0winutil\win_msg.py" old-python
   pause
   exit /b 1
 )
 %PY% -c "import tkinter"
 if errorlevel 1 (
-  %PY% "%~dp0win_msg.py" no-tk
+  %PY% "%~dp0winutil\win_msg.py" no-tk
   pause
   exit /b 1
 )
@@ -35,25 +35,26 @@ if errorlevel 1 (
 echo Installing PyInstaller and paramiko ...
 %PY% -m pip install --upgrade "pyinstaller>=6.3,<7" "paramiko>=3,<5"
 if errorlevel 1 (
-  %PY% "%~dp0win_msg.py" pip-fail
+  %PY% "%~dp0winutil\win_msg.py" pip-fail
   pause
   exit /b 1
 )
 
 if exist "%~dp0build" rmdir /s /q "%~dp0build"
 if exist "%~dp0..\release" rmdir /s /q "%~dp0..\release"
+if exist "%~dp0platform" rmdir /s /q "%~dp0platform"
 
-%PY% "%~dp0win_msg.py" packaging
+%PY% "%~dp0winutil\win_msg.py" packaging
 %PY% -m PyInstaller --noconfirm --clean "%~dp0chmc_ops.spec"
 if errorlevel 1 (
-  %PY% "%~dp0win_msg.py" package-fail
+  %PY% "%~dp0winutil\win_msg.py" package-fail
   pause
   exit /b 1
 )
 
 set "OUT=%~dp0..\release"
 if not exist "%OUT%\CHMC日志分析.exe" (
-  %PY% "%~dp0win_msg.py" no-exe
+  %PY% "%~dp0winutil\win_msg.py" no-exe
   echo %OUT%\CHMC日志分析.exe
   pause
   exit /b 1
@@ -65,6 +66,6 @@ echo.
 echo Built one file:
 echo %OUT%\CHMC日志分析.exe
 echo.
-%PY% "%~dp0win_msg.py" ok "%OUT%\CHMC日志分析.exe"
+%PY% "%~dp0winutil\win_msg.py" ok "%OUT%\CHMC日志分析.exe"
 pause
 exit /b 0

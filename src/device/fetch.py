@@ -28,6 +28,16 @@ BLADE_FRU_DEFAULTS = {
     "serial": "a4857d67a2811fe0",
     "atag": "73252889",
 }
+BLADE_SERIES = ("BLD", "BCU")
+BLADE_CPUS = ("I3", "I5", "I7", "X7", "X9", "HG3350", "HG3490", "D2000")
+INTEL_BLADE_CPUS = frozenset({"I3", "I5", "I7", "X7", "X9"})
+BLADE_CORE_PROCESSORS = ("13100", "12500", "12700T")
+BLADE_ULTRA_PROCESSORS = ("388H", "386H", "338H")
+BLADE_RESOLUTIONS = (("B", "1080P"), ("S", "2K"), ("P", "4K"))
+BLADE_POSITIONS = (("L", "左插板"), ("R", "右插板"), ("V", "竖插板"))
+_BLADE_NODE = re.compile(r"^(\d+)U(\d+)([LRV])$")
+_BLADE_MEMORY = re.compile(r"^M(\d+)$")
+_BLADE_DISK = re.compile(r"^D(\d+)(T)?$")
 CHASSIS_FRU_DEFAULTS = {
     "mfg": "BANGYAN",
     "pname": "CBC-HDC05081",
@@ -42,7 +52,7 @@ def run_dir() -> Path:
     """软件运行目录。打包后是 exe 所在目录，源码运行时是仓库根目录。"""
     if getattr(sys, "frozen", False):
         return Path(sys.executable).resolve().parent
-    return Path(__file__).resolve().parent.parent
+    return Path(__file__).resolve().parents[2]
 
 
 def normalize_host(host: str) -> str:
@@ -158,6 +168,156 @@ def write_dms_endpoint(host: str, user: str, password: str, ip: str, port: str) 
     finally:
         client.close()
     return ip, port
+
+
+def compose_blade_pname(
+    series: str,
+    type_code: str,
+    cpu: str,
+    processor: str,
+    memory: str,
+    disk_value: str,
+    disk_unit: str,
+    gpu: str,
+    resolution: str,
+    height: str,
+    blades: str,
+    position: str,
+    shared: bool,
+) -> str:
+    """按计算刀片命名规则拼产品名。方括号字段留空就省略。"""
+    series = series.strip().upper()
+    if series not in BLADE_SERIES:
+        raise ValueError("产品分类请选 BLD 或 BCU")
+    type_code = type_code.strip()
+    if type_code:
+        if not type_code.isdigit() or int(type_code) < 1:
+            raise ValueError("类型码需为正整数")
+        if series == "BLD" and int(type_code) not in {1, 2, 3}:
+            raise ValueError("CPC 类型码只能是 1、2 或 3")
+        type_code = str(int(type_code))
+    cpu = cpu.strip().upper()
+    if cpu not in BLADE_CPUS:
+        raise ValueError("CPU 型号不在规则内")
+    processor = processor.strip().upper()
+    if processor:
+        if cpu not in INTEL_BLADE_CPUS:
+            raise ValueError("只有 Intel 系列填写处理器型号")
+        if not re.fullmatch(r"[A-Z0-9]+", processor):
+            raise ValueError("处理器型号只能包含字母和数字")
+    memory = memory.strip()
+    if not memory.isdigit() or int(memory) < 1:
+        raise ValueError("内存请填正整数，单位 GB")
+    disk_value = disk_value.strip()
+    disk_unit = disk_unit.strip().upper()
+    if disk_unit not in {"G", "T"}:
+        raise ValueError("磁盘单位请选 G 或 T")
+    if not disk_value.isdigit() or int(disk_value) < 1:
+        raise ValueError("磁盘容量请填正整数")
+    gpu = gpu.strip().upper()
+    if gpu and not re.fullmatch(r"[A-Z0-9]+", gpu):
+        raise ValueError("显卡型号只能包含字母和数字")
+    resolution = resolution.strip().upper()
+    if resolution not in {code for code, _label in BLADE_RESOLUTIONS}:
+        raise ValueError("分辨率请选 B、S 或 P")
+    height, blades, position = height.strip(), blades.strip(), position.strip().upper()
+    node = ""
+    if height or blades or position:
+        if not height.isdigit() or int(height) < 1 or not blades.isdigit() or int(blades) < 1:
+            raise ValueError("节点属性需填写机箱高度和刀片数量")
+        if position not in {code for code, _label in BLADE_POSITIONS}:
+            raise ValueError("插板位置请选 L、R 或 V")
+        node = f"{int(height)}U{int(blades)}{position}"
+    parts = [series]
+    if type_code:
+        parts.append(type_code)
+    parts.append(cpu)
+    if processor:
+        parts.append(processor)
+    parts.append(f"M{int(memory)}")
+    parts.append(f"D{int(disk_value)}" + ("" if disk_unit == "G" else "T"))
+    if gpu:
+        parts.append(gpu)
+    parts.append(resolution)
+    if node:
+        parts.append(node)
+    if shared:
+        parts.append("S")
+    return "-".join(parts)
+
+
+def parse_blade_pname(text: str) -> dict[str, str | bool]:
+    """把刀片产品名拆回规则字段。无法识别时抛出 ValueError。"""
+    segments = [part for part in text.strip().split("-") if part]
+    if len(segments) < 5:
+        raise ValueError("产品名不符合刀片命名规则")
+    index = 0
+    series = segments[index].upper()
+    if series not in BLADE_SERIES:
+        raise ValueError("产品名不符合刀片命名规则")
+    index += 1
+    type_code = ""
+    if index < len(segments) and segments[index].isdigit():
+        type_code = str(int(segments[index]))
+        index += 1
+    if index >= len(segments):
+        raise ValueError("产品名不符合刀片命名规则")
+    cpu = segments[index].upper()
+    if cpu not in BLADE_CPUS:
+        raise ValueError("产品名里的 CPU 型号不在规则内")
+    index += 1
+    processor = ""
+    if cpu in INTEL_BLADE_CPUS and index < len(segments) and not _BLADE_MEMORY.match(segments[index].upper()):
+        processor = segments[index].upper()
+        index += 1
+    if index >= len(segments) or not _BLADE_MEMORY.match(segments[index].upper()):
+        raise ValueError("产品名缺少内存段")
+    memory = str(int(_BLADE_MEMORY.match(segments[index].upper()).group(1)))
+    index += 1
+    disk_match = _BLADE_DISK.match(segments[index].upper()) if index < len(segments) else None
+    if not disk_match:
+        raise ValueError("产品名缺少磁盘段")
+    disk_value = str(int(disk_match.group(1)))
+    disk_unit = "T" if disk_match.group(2) else "G"
+    index += 1
+    gpu = ""
+    if index < len(segments) and segments[index].upper() not in {code for code, _label in BLADE_RESOLUTIONS}:
+        gpu = segments[index].upper()
+        index += 1
+    if index >= len(segments) or segments[index].upper() not in {code for code, _label in BLADE_RESOLUTIONS}:
+        raise ValueError("产品名缺少分辨率")
+    resolution = segments[index].upper()
+    index += 1
+    height = blades = position = ""
+    node_match = _BLADE_NODE.match(segments[index].upper()) if index < len(segments) else None
+    if node_match:
+        height = str(int(node_match.group(1)))
+        blades = str(int(node_match.group(2)))
+        position = node_match.group(3)
+        index += 1
+    shared = False
+    if index < len(segments) and segments[index].upper() == "S":
+        shared = True
+        index += 1
+    if index != len(segments):
+        raise ValueError("产品名有无法识别的字段")
+    fields: dict[str, str | bool] = {
+        "series": series,
+        "type_code": type_code,
+        "cpu": cpu,
+        "processor": processor,
+        "memory": memory,
+        "disk_value": disk_value,
+        "disk_unit": disk_unit,
+        "gpu": gpu,
+        "resolution": resolution,
+        "height": height,
+        "blades": blades,
+        "position": position,
+        "shared": shared,
+    }
+    compose_blade_pname(**fields)
+    return fields
 
 
 def _fru_token(value: str, label: str) -> str:

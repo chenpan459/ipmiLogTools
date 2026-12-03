@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
 
-from log_classify import (
+from analyze.log_classify import (
     CAT_LABEL,
     CHASSIS_DMS_MAP,
     KEY_CATS,
