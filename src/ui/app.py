@@ -28,7 +28,7 @@ from ui.ssh_page import SshPage
 from ui.jobs import Analyzer
 from ui.kit import UiKit
 from ui.log_page import LogPage
-from ui.theme import BG, GREEN, LINE, MUTED, PANEL, PANEL2, TEXT, VERSION, asset_path
+from ui.theme import BG, BLUE, GREEN, LINE, LINK_BG, MUTED, PANEL, PANEL2, TEXT, VERSION, asset_path
 
 
 class DesktopApp:
@@ -87,20 +87,20 @@ class DesktopApp:
         style = ttk.Style()
         style.theme_use("clam")
         style.configure(".", background=BG, foreground=TEXT, bordercolor=LINE, font=self.ui_font)
-        style.configure("Treeview", background=PANEL, fieldbackground=PANEL, foreground=TEXT, rowheight=28, borderwidth=0, font=self.ui_font)
-        style.configure("Treeview.Heading", background="#e7eef5", foreground=TEXT, relief="flat", font=self.ui_font)
-        style.map("Treeview", background=[("selected", "#d7e6f8")], foreground=[("selected", TEXT)])
-        style.configure("TCombobox", fieldbackground=PANEL, background=PANEL, foreground=TEXT, arrowcolor=TEXT)
+        style.configure("Treeview", background=PANEL, fieldbackground=PANEL, foreground=TEXT, rowheight=32, borderwidth=0, font=self.ui_font)
+        style.configure("Treeview.Heading", background=PANEL2, foreground=MUTED, relief="flat", font=(self.ui_font[0], self.ui_font[1], "bold"))
+        style.map("Treeview", background=[("selected", "#e4eef8")], foreground=[("selected", TEXT)])
+        style.configure("TCombobox", fieldbackground=PANEL, background=PANEL, foreground=TEXT, arrowcolor=MUTED, padding=(6, 4), bordercolor=LINE)
         style.map(
             "TCombobox",
             fieldbackground=[("readonly", PANEL)],
             foreground=[("readonly", TEXT)],
-            selectbackground=[("readonly", "#d7e6f8")],
+            selectbackground=[("readonly", "#e4eef8")],
             selectforeground=[("readonly", TEXT)],
         )
-        style.configure("Vertical.TScrollbar", background=PANEL2, troughcolor=BG, bordercolor=BG, arrowcolor=TEXT)
-        style.configure("Horizontal.TScrollbar", background=PANEL2, troughcolor=BG, bordercolor=BG, arrowcolor=TEXT)
-        style.configure("TNotebook", background=BG, borderwidth=0, tabmargins=(0, 0, 0, 0))
+        style.configure("Vertical.TScrollbar", background="#c5d0dc", troughcolor=BG, bordercolor=BG, arrowcolor=MUTED)
+        style.configure("Horizontal.TScrollbar", background="#c5d0dc", troughcolor=BG, bordercolor=BG, arrowcolor=MUTED)
+        style.configure("TNotebook", background=BG, borderwidth=0, tabmargins=(16, 10, 16, 0))
         style.configure(
             "TNotebook.Tab", background=PANEL, foreground=TEXT, padding=(14, 6, 14, 6),
             font=self.ui_font, borderwidth=1, relief="flat",
@@ -115,7 +115,7 @@ class DesktopApp:
             expand=[("selected", (0, 0, 0, 0)), ("!selected", (0, 0, 0, 0))],
             lightcolor=[("selected", "#d5dbe2"), ("!selected", PANEL)],
             darkcolor=[("selected", "#d5dbe2"), ("!selected", PANEL)],
-            bordercolor=[("selected", "#b7c3ce"), ("!selected", "#b7c3ce")],
+            bordercolor=[("selected", LINE), ("!selected", LINE)],
         )
         style.layout(
             "TNotebook.Tab",
@@ -139,64 +139,59 @@ class DesktopApp:
         self.root.columnconfigure(0, weight=1)
         self.root.rowconfigure(2, weight=1)
 
-        header = tk.Frame(self.root, bg=PANEL, padx=12, pady=10, highlightthickness=1, highlightbackground="#7aa2c8")
+        header = tk.Frame(self.root, bg=PANEL)
         header.grid(row=0, column=0, sticky="ew")
-        tk.Label(header, text="CHMC 日志操作分析", bg=PANEL, fg=TEXT, font=(self.ui_font[0], 13, "bold")).pack(side="left")
+        tk.Frame(header, bg=LINE, height=1).pack(side="bottom", fill="x")
+        tk.Frame(header, bg=BLUE, width=4).pack(side="left", fill="y")
+        bar = tk.Frame(header, bg=PANEL, padx=16, pady=12)
+        bar.pack(side="left", fill="x", expand=True)
+        tk.Label(bar, text="CHMC 日志操作分析", bg=PANEL, fg=TEXT, font=(self.ui_font[0], 15, "bold")).pack(side="left")
+        tk.Label(bar, text=f"v{VERSION}", bg=PANEL, fg=MUTED).pack(side="left", padx=(8, 0))
         self.path_var = tk.StringVar()
-        tk.Label(header, textvariable=self.path_var, bg=PANEL, fg=MUTED, anchor="w").pack(side="left", fill="x", expand=True, padx=12)
+        tk.Label(bar, textvariable=self.path_var, bg=PANEL, fg=MUTED, anchor="w").pack(side="left", fill="x", expand=True, padx=16)
         self.status_var = tk.StringVar(value="")
-        self.status_label = tk.Label(header, textvariable=self.status_var, bg=PANEL, fg=MUTED, font=self.ui_font)
-        self.status_label.pack(side="left", padx=8)
-        self.kit.button(header, "选择目录", self.pick_dir, "folder", "blue").pack(side="left", padx=4)
-        self.kit.button(header, "选择文件", self.pick_file, "file", "blue").pack(side="left")
+        self.status_label = tk.Label(bar, textvariable=self.status_var, bg=PANEL, fg=MUTED, font=self.ui_font)
+        self.status_label.pack(side="left", padx=(0, 12))
+        self.kit.button(bar, "选择目录", self.pick_dir, "folder", "blue").pack(side="left", padx=(0, 6))
+        self.kit.button(bar, "选择文件", self.pick_file, "file", "slate").pack(side="left")
 
-        device = tk.Frame(self.root, bg=PANEL, padx=12, pady=8, highlightthickness=1, highlightbackground="#7aa2c8")
+        device = tk.Frame(self.root, bg=PANEL)
         device.grid(row=1, column=0, sticky="ew")
-        controls = tk.Frame(device, bg=PANEL)
+        controls = tk.Frame(device, bg=PANEL, padx=16, pady=10)
         controls.pack(fill="x")
-        tk.Label(controls, text="设备 IP", bg=PANEL, fg=TEXT).pack(side="left")
+        tk.Label(controls, text="设备 IP", bg=PANEL, fg=MUTED).pack(side="left")
         self.host_var = tk.StringVar(value=DEFAULT_HOST)
-        tk.Entry(
-            controls, textvariable=self.host_var, bg=PANEL, fg=TEXT, insertbackground=TEXT,
-            relief="flat", width=16, highlightthickness=1, highlightbackground=LINE, highlightcolor=GREEN,
-        ).pack(side="left", padx=(6, 10), ipady=4)
-        tk.Label(controls, text="用户", bg=PANEL, fg=TEXT).pack(side="left")
+        self.kit.entry(controls, self.host_var, 16).pack(side="left", padx=(6, 12), ipady=4)
+        tk.Label(controls, text="用户", bg=PANEL, fg=MUTED).pack(side="left")
         self.user_var = tk.StringVar(value=DEFAULT_USER)
-        tk.Entry(
-            controls, textvariable=self.user_var, bg=PANEL, fg=TEXT, insertbackground=TEXT,
-            relief="flat", width=10, highlightthickness=1, highlightbackground=LINE, highlightcolor=GREEN,
-        ).pack(side="left", padx=(6, 10), ipady=4)
-        tk.Label(controls, text="密码", bg=PANEL, fg=TEXT).pack(side="left")
+        self.kit.entry(controls, self.user_var, 10).pack(side="left", padx=(6, 12), ipady=4)
+        tk.Label(controls, text="密码", bg=PANEL, fg=MUTED).pack(side="left")
         self.password_var = tk.StringVar(value=DEFAULT_PASSWORD)
-        tk.Entry(
-            controls, textvariable=self.password_var, bg=PANEL, fg=TEXT, insertbackground=TEXT,
-            relief="flat", width=12, highlightthickness=1, highlightbackground=LINE, highlightcolor=GREEN,
-        ).pack(side="left", padx=(6, 10), ipady=4)
+        self.kit.entry(controls, self.password_var, 12).pack(side="left", padx=(6, 12), ipady=4)
         self.connect_btn = self.kit.button(controls, "接设备", self.connect_device, "link", "green")
         self.fetch_btn = self.kit.button(controls, "获取日志", self.fetch_device_logs, "download", "teal")
         self.disconnect_btn = self.kit.button(controls, "断开连接", self.disconnect_device, "unlink", "red")
         for button in (self.connect_btn, self.fetch_btn, self.disconnect_btn):
-            button.pack(side="left", padx=(0, 4))
+            button.pack(side="left", padx=(0, 6))
         self.disconnect_btn.configure(state="disabled")
         self.link_var = tk.StringVar(value="")
         self.link_label = tk.Label(
-            device, textvariable=self.link_var, bg=PANEL, fg=GREEN, anchor="w",
+            device, textvariable=self.link_var, bg=LINK_BG, fg=GREEN, anchor="w", padx=16, pady=6,
             font=(self.ui_font[0], self.ui_font[1], "bold"),
         )
-        tk.Label(controls, text="升级包", bg=PANEL, fg=TEXT).pack(side="left", padx=(12, 0))
+        tk.Frame(controls, bg=LINE, width=1).pack(side="left", fill="y", padx=10, pady=2)
+        tk.Label(controls, text="升级包", bg=PANEL, fg=MUTED).pack(side="left")
         self.image_var = tk.StringVar()
-        tk.Entry(
-            controls, textvariable=self.image_var, bg=PANEL, fg=TEXT, insertbackground=TEXT,
-            relief="flat", width=28, highlightthickness=1, highlightbackground=LINE, highlightcolor=GREEN,
-        ).pack(side="left", padx=(6, 4), ipady=4)
+        self.kit.entry(controls, self.image_var, 28).pack(side="left", padx=(6, 6), ipady=4)
         self.pick_image_btn = self.kit.button(controls, "选择", self.pick_image, "box", "amber")
         self.push_btn = self.kit.button(controls, "推送", self.push_device_image, "upload", "amber")
         self.upgrade_btn = self.kit.button(controls, "升级", self.upgrade_device, "upgrade", "amber")
         for button in (self.pick_image_btn, self.push_btn, self.upgrade_btn):
-            button.pack(side="left", padx=(0, 4))
+            button.pack(side="left", padx=(0, 6))
+        tk.Frame(device, bg=LINE, height=1).pack(fill="x", side="bottom")
 
         notebook = ttk.Notebook(self.root)
-        notebook.grid(row=2, column=0, sticky="nsew", padx=8, pady=(8, 0))
+        notebook.grid(row=2, column=0, sticky="nsew")
         self.log_page = LogPage(self, notebook, log_path)
         self.blade_page = BladePage(self, notebook)
         self.chassis_page = ChassisPage(self, notebook)

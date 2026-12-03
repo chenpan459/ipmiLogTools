@@ -57,25 +57,25 @@ class SshPage:
         app.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
     def _build(self) -> None:
-        bar = tk.Frame(self.frame, bg=PANEL, padx=12, pady=8, highlightthickness=1, highlightbackground="#7aa2c8")
-        bar.grid(row=0, column=0, sticky="ew", padx=12, pady=(8, 4))
+        outer, bar = self.app.kit.card(self.frame, "#1d4f91", (12, 10))
+        outer.grid(row=0, column=0, sticky="ew", padx=16, pady=(12, 6))
         self.connect_btn = self.app.kit.button(bar, "登录", self.connect, "link", "green")
         self.disconnect_btn = self.app.kit.button(bar, "断开", self.disconnect, "unlink", "red")
         self.interrupt_btn = self.app.kit.button(bar, "中断", self.interrupt, "unlink")
         for button in (self.connect_btn, self.disconnect_btn, self.interrupt_btn):
-            button.pack(side="left", padx=(0, 4))
+            button.pack(side="left", padx=(0, 6))
         self.disconnect_btn.configure(state="disabled")
         self.interrupt_btn.configure(state="disabled")
         self.state_var = tk.StringVar(value="使用上方的设备 IP、用户和密码登录。登录后直接在下面输入命令。")
         tk.Label(bar, textvariable=self.state_var, bg=PANEL, fg=MUTED, anchor="w").pack(side="left", fill="x", expand=True, padx=8)
 
-        term = tk.Frame(self.frame, bg="#1b2430", highlightthickness=1, highlightbackground=LINE)
-        term.grid(row=1, column=0, sticky="nsew", padx=12, pady=(4, 8))
+        term = tk.Frame(self.frame, bg="#0f1720", highlightthickness=1, highlightbackground=LINE)
+        term.grid(row=1, column=0, sticky="nsew", padx=16, pady=(0, 16))
         term.rowconfigure(0, weight=1)
         term.columnconfigure(0, weight=1)
         self.view = tk.Text(
-            term, bg="#1b2430", fg="#e7eef5", insertbackground="#e7eef5", relief="flat",
-            wrap="char", font=self.app.mono, padx=8, pady=8, insertwidth=2, cursor="xterm",
+            term, bg="#0f1720", fg="#e6edf5", insertbackground="#9ec5ff", relief="flat",
+            wrap="char", font=self.app.mono, padx=12, pady=10, insertwidth=2, cursor="xterm",
         )
         ybar = ttk.Scrollbar(term, orient="vertical", command=self.view.yview)
         self.view.configure(yscrollcommand=ybar.set)

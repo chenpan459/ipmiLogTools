@@ -45,12 +45,9 @@ class ChassisPage:
                 variable.set(fields[key])
 
     def _build(self) -> None:
-        chassis = tk.Frame(self.frame, bg=PANEL, padx=12, pady=10, highlightthickness=1, highlightbackground="#c4a15a")
-        chassis.grid(row=0, column=0, sticky="ew", padx=12, pady=(8, 4))
-        tk.Label(
-            chassis, text="机框 FRU", bg=PANEL, fg="#0f6b62", image=self.app.kit.icon("chassis"), compound="left",
-            font=(self.app.ui_font[0], 11, "bold"),
-        ).pack(anchor="w")
+        outer, chassis = self.app.kit.card(self.frame, "#0f6b62")
+        outer.grid(row=0, column=0, sticky="ew", padx=16, pady=(12, 8))
+        self.app.kit.heading(chassis, "机框 FRU", "chassis", "#0f6b62")
         chassis_defaults = CHASSIS_FRU_DEFAULTS
         self.chassis_mfg_var = tk.StringVar(value=chassis_defaults["mfg"])
         self.chassis_pname_var = tk.StringVar(value=chassis_defaults["pname"])
@@ -69,11 +66,11 @@ class ChassisPage:
         self.app.kit.field(row, "MAC1", self.chassis_mac1_var, 20)
         self.app.kit.field(row, "MAC2", self.chassis_mac2_var, 20)
         actions = tk.Frame(chassis, bg=PANEL)
-        actions.pack(anchor="w", pady=(8, 0))
+        actions.pack(anchor="w", pady=(12, 0))
         self.chassis_read_btn = self.app.kit.button(actions, "读取", self.read_fru, "read", "blue")
         self.chassis_write_btn = self.app.kit.button(actions, "写入", self.write_fru, "pencil", "green")
         for button in (self.chassis_read_btn, self.chassis_write_btn):
-            button.pack(side="left", padx=(0, 4))
+            button.pack(side="left", padx=(0, 6))
         self.chassis_output = self.app.kit.fru_result(self.frame, self.app.mono)
 
     def read_fru(self) -> None:

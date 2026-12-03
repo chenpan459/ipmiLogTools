@@ -9,7 +9,7 @@ from tkinter import filedialog, messagebox, ttk
 from analyze.ops_analyze import query_rows
 from winutil.win_shell import choose_dropped, open_containing_folder, open_external
 from ui.jobs import action_text, count_for, read_context
-from ui.theme import AMBER, BG, BLUE, GREEN, HIT, LINE, MUTED, PANEL, PILLS, RED, TEXT
+from ui.theme import AMBER, BG, BLUE, HIT, LINE, MUTED, PANEL, PILLS, RED, TEXT
 
 
 class LogPage:
@@ -32,12 +32,12 @@ class LogPage:
         log_page.columnconfigure(0, weight=1)
         log_page.rowconfigure(2, weight=1)
 
-        self.cards = tk.Frame(log_page, bg=BG, padx=12, pady=8)
-        self.cards.grid(row=0, column=0, sticky="ew")
-        self.pills = tk.Frame(log_page, bg=BG, padx=12, pady=4)
-        self.pills.grid(row=1, column=0, sticky="ew")
+        self.cards = tk.Frame(log_page, bg=BG)
+        self.cards.grid(row=0, column=0, sticky="ew", padx=16, pady=(12, 8))
+        self.pills = tk.Frame(log_page, bg=BG)
+        self.pills.grid(row=1, column=0, sticky="ew", padx=16, pady=(0, 8))
 
-        body = tk.PanedWindow(log_page, orient=tk.HORIZONTAL, bg=LINE, sashwidth=6, sashrelief="flat")
+        body = tk.PanedWindow(log_page, orient=tk.HORIZONTAL, bg=BG, sashwidth=4, sashrelief="flat")
         body.grid(row=2, column=0, sticky="nsew")
         left = tk.Frame(body, bg=BG)
         right = tk.Frame(body, bg=PANEL)
@@ -53,18 +53,15 @@ class LogPage:
 
         body.after_idle(split_even)
 
-        tools = tk.Frame(left, bg=BG, padx=8, pady=8)
-        tools.pack(fill="x")
+        tools = tk.Frame(left, bg=BG)
+        tools.pack(fill="x", padx=8, pady=(4, 8))
         self.pager_var = tk.StringVar(value="")
-        self.app.kit.button(tools, "下一页", self.next_page, "next").pack(side="right", padx=(2, 0))
-        self.app.kit.button(tools, "上一页", self.prev_page, "prev").pack(side="right", padx=2)
+        self.app.kit.button(tools, "下一页", self.next_page, "next").pack(side="right", padx=(6, 0))
+        self.app.kit.button(tools, "上一页", self.prev_page, "prev").pack(side="right", padx=6)
         tk.Label(tools, textvariable=self.pager_var, bg=BG, fg=MUTED).pack(side="right", padx=6)
         self.query_var = tk.StringVar()
         self.query_var.trace_add("write", self._on_search)
-        tk.Entry(
-            tools, textvariable=self.query_var, bg=PANEL, fg=TEXT, insertbackground=TEXT,
-            relief="flat", width=16, highlightthickness=1, highlightbackground=LINE, highlightcolor=GREEN,
-        ).pack(side="left", padx=(0, 6), ipady=4)
+        self.app.kit.entry(tools, self.query_var, 18).pack(side="left", padx=(0, 8), ipady=3)
         self.file_var = tk.StringVar(value="全部文件")
         self.file_box = ttk.Combobox(tools, textvariable=self.file_var, state="readonly", width=12)
         self.file_box["values"] = ("全部文件",)
@@ -76,10 +73,10 @@ class LogPage:
         order.bind("<<ComboboxSelected>>", lambda _e: self.reload(reset=True))
         self.detail_btn = self.app.kit.button(tools, "展开明细", self.toggle_detail, "list")
 
-        self.table_frame = tk.Frame(left, bg=BG)
-        self.table_frame.pack(fill="both", expand=True)
+        self.table_frame = tk.Frame(left, bg=PANEL, highlightthickness=1, highlightbackground=LINE)
+        self.table_frame.pack(fill="both", expand=True, padx=8, pady=(0, 8))
 
-        log_head = tk.Frame(right, bg=PANEL, padx=8, pady=8, highlightthickness=1, highlightbackground=LINE)
+        log_head = tk.Frame(right, bg=PANEL, padx=12, pady=10)
         log_head.pack(fill="x")
         self.earlier_btn = self.app.kit.button(log_head, "更早", lambda: self.extend_log(-200, 0), "up")
         self.later_btn = self.app.kit.button(log_head, "更晚", lambda: self.extend_log(0, 200), "down")
@@ -87,7 +84,7 @@ class LogPage:
         self.open_btn = self.app.kit.button(log_head, "系统打开", self.system_open, "external")
         self.folder_btn = self.app.kit.button(log_head, "打开目录", self.open_folder, "folder", "blue")
         for button in (self.open_btn, self.folder_btn, self.jump_btn, self.later_btn, self.earlier_btn):
-            button.pack(side="right", padx=3)
+            button.pack(side="right", padx=(6, 0))
         titles = tk.Frame(log_head, bg=PANEL)
         titles.pack(side="left", fill="x", expand=True)
         self.log_title = tk.StringVar(value="日志原文")
@@ -96,16 +93,13 @@ class LogPage:
         tk.Label(titles, textvariable=self.log_path_var, bg=PANEL, fg=MUTED, anchor="w").pack(fill="x")
         self._set_log_buttons(False)
 
-        find_bar = tk.Frame(right, bg=PANEL, padx=8, pady=6)
-        find_bar.pack(fill="x")
-        tk.Label(find_bar, text="关键字", bg=PANEL, fg=TEXT).pack(side="left")
+        find_bar = tk.Frame(right, bg=PANEL)
+        find_bar.pack(fill="x", padx=12, pady=(0, 8))
+        tk.Label(find_bar, text="关键字", bg=PANEL, fg=MUTED).pack(side="left")
         self.log_find_var = tk.StringVar()
         self._log_find_job: str | None = None
         self.log_find_var.trace_add("write", self._on_log_find)
-        tk.Entry(
-            find_bar, textvariable=self.log_find_var, bg=PANEL, fg=TEXT, insertbackground=TEXT,
-            relief="flat", highlightthickness=1, highlightbackground=LINE, highlightcolor=GREEN,
-        ).pack(side="left", fill="x", expand=True, padx=(6, 0), ipady=3)
+        self.app.kit.entry(find_bar, self.log_find_var).pack(side="left", fill="x", expand=True, padx=(8, 0), ipady=3)
 
         log_wrap = tk.Frame(right, bg=PANEL)
         log_wrap.pack(fill="both", expand=True)
@@ -127,10 +121,13 @@ class LogPage:
         self.log.tag_raise("mark")
         self.app.kit.selectable(self.log)
 
-        brief = tk.Frame(log_page, bg=BG, padx=12)
-        brief.grid(row=3, column=0, sticky="ew")
-        self.app.kit.button(brief, "分析说明", self.toggle_brief, "info", "blue").pack(side="left", pady=6)
-        self.brief = tk.Text(brief, height=7, bg=PANEL, fg=TEXT, relief="flat", wrap="word", font=self.app.ui_font)
+        brief = tk.Frame(log_page, bg=BG)
+        brief.grid(row=3, column=0, sticky="ew", padx=16)
+        self.app.kit.button(brief, "分析说明", self.toggle_brief, "info", "blue").pack(side="left", pady=8)
+        self.brief = tk.Text(
+            brief, height=7, bg=PANEL, fg=TEXT, relief="flat", wrap="word", font=self.app.ui_font,
+            highlightthickness=1, highlightbackground=LINE, padx=8, pady=6,
+        )
         self.brief.configure(state="disabled")
 
     def toggle_brief(self) -> None:
@@ -249,13 +246,13 @@ class LogPage:
         }
         for cat, label, value in cards:
             icon, tone = card_look.get(label, ("", "slate"))
-            self.app.kit.button(self.cards, f"{value:,}  {label}", lambda c=cat: self.set_cat(c), icon, tone).pack(side="left", padx=4)
+            self.app.kit.metric(self.cards, f"{value:,}", label, lambda c=cat: self.set_cat(c), icon, tone).pack(side="left", padx=(0, 8))
         for child in self.pills.winfo_children():
             child.destroy()
         for cat, label in PILLS:
             button = self.app.kit.button(self.pills, f"{label} {count_for(cat, summary):,}", lambda c=cat: self.set_cat(c))
             if cat == self.cat:
-                button.configure(bg="#d9f2e4", fg=TEXT, highlightbackground=GREEN)
+                button.configure(bg="#e8f1fb", fg=BLUE, highlightbackground=BLUE, highlightcolor=BLUE)
             button.pack(side="left", padx=3, pady=2)
         names = ["全部文件"] + [item["name"] for item in summary.get("files") or []]
         current = self.file_var.get()

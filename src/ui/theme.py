@@ -7,26 +7,30 @@ from pathlib import Path
 
 VERSION = "1.0.0"
 
-BG = "#f4f6f8"
+BG = "#eef1f5"
 PANEL = "#ffffff"
-PANEL2 = "#e8eef3"
-LINE = "#b7c3ce"
-TEXT = "#1b2430"
-MUTED = "#3d4b5c"
+PANEL2 = "#f4f7fb"
+LINE = "#d5dee8"
+TEXT = "#172033"
+MUTED = "#5c6b7c"
 GREEN = "#0b6a3c"
 AMBER = "#8a5600"
 RED = "#b42318"
 BLUE = "#1d4f91"
 HIT = "#ffe08a"
+SOFT = "#f7f9fb"
+RULE_BG = "#f6f5fa"
+PREVIEW_BG = "#f3faf6"
+LINK_BG = "#e7f6ee"
 TONES = {
-    "plain": (PANEL, TEXT, "#e4ebf2"),
-    "slate": ("#eef2f6", TEXT, "#e0e7ee"),
-    "blue": ("#e7f1fb", BLUE, "#d3e4f8"),
-    "teal": ("#e5f6f3", "#0f6b62", "#cfeee8"),
-    "green": ("#e7f6ee", GREEN, "#d2f0e0"),
-    "amber": ("#fff4e4", AMBER, "#ffe4bf"),
-    "red": ("#fdecea", RED, "#f8d2ce"),
-    "violet": ("#f3eefb", "#62489e", "#e4daf6"),
+    "plain": (PANEL, TEXT, "#f2f5f8"),
+    "slate": ("#f4f7fb", TEXT, "#e7edf3"),
+    "blue": ("#e8f1fb", BLUE, "#d5e6f8"),
+    "teal": ("#e7f6f3", "#0f6b62", "#d3eeea"),
+    "green": ("#e8f6ee", GREEN, "#d3f0e1"),
+    "amber": ("#fff6e8", AMBER, "#ffe8c7"),
+    "red": ("#fdeeee", RED, "#f8d6d2"),
+    "violet": ("#f4f0fb", "#5b458f", "#e6def6"),
 }
 
 PILLS = [

@@ -20,7 +20,7 @@ from device.fetch import (
     parse_blade_pname,
     parse_fru_fields,
 )
-from ui.theme import BG, LINE, GREEN, MUTED, PANEL, RED, TEXT
+from ui.theme import BG, GREEN, LINE, MUTED, PANEL, PREVIEW_BG, RED, RULE_BG, TEXT
 
 
 class BladePage:
@@ -162,12 +162,9 @@ class BladePage:
         self.blade_pname_hint.set("")
 
     def _build(self) -> None:
-        blade = tk.Frame(self.frame, bg=PANEL, padx=12, pady=10, highlightthickness=1, highlightbackground="#8d7cc4")
-        blade.grid(row=0, column=0, sticky="ew", padx=12, pady=(8, 4))
-        tk.Label(
-            blade, text="刀片 FRU", bg=PANEL, fg="#62489e", image=self.app.kit.icon("blade"), compound="left",
-            font=(self.app.ui_font[0], 11, "bold"),
-        ).pack(anchor="w")
+        outer, blade = self.app.kit.card(self.frame, "#5b458f")
+        outer.grid(row=0, column=0, sticky="ew", padx=16, pady=(12, 8))
+        self.app.kit.heading(blade, "刀片 FRU", "blade", "#5b458f")
         blade_defaults = BLADE_FRU_DEFAULTS
         parts = parse_blade_pname(blade_defaults["pname"])
         self.blade_slot_var = tk.StringVar(value=blade_defaults["slot"])
@@ -190,70 +187,65 @@ class BladePage:
         self.blade_pos_var = tk.StringVar(value=self._position_label(str(parts["position"])))
         self.blade_shared_var = tk.BooleanVar(value=bool(parts["shared"]))
 
-        rule_bg = "#f7f4fc"
-        preview_bg = "#f3faf6"
-        rule = tk.Frame(blade, bg=rule_bg, padx=10, pady=8, highlightthickness=1, highlightbackground="#c4b6e0")
-        rule.pack(fill="x", padx=(16, 0), pady=(10, 0))
-        tk.Label(rule, text="产品名规则", bg=rule_bg, fg="#62489e", font=(self.app.ui_font[0], 10, "bold")).pack(anchor="w")
+        rule = tk.Frame(blade, bg=RULE_BG, padx=12, pady=10, highlightthickness=1, highlightbackground=LINE)
+        rule.pack(fill="x", pady=(12, 0))
+        tk.Label(rule, text="产品名规则", bg=RULE_BG, fg="#5b458f", font=(self.app.ui_font[0], 10, "bold")).pack(anchor="w")
         tk.Label(
             rule,
             text="按下面的选项生成产品名。留空的可选项不写入。",
-            bg=rule_bg, fg=MUTED, anchor="w",
+            bg=RULE_BG, fg=MUTED, anchor="w",
         ).pack(anchor="w", pady=(2, 0))
-        row = tk.Frame(rule, bg=rule_bg)
-        row.pack(fill="x", pady=(8, 0))
-        self.app.kit.choice(row, "系列", self.blade_series_var, 6, BLADE_SERIES, rule_bg)
-        self.blade_type_box = self.app.kit.choice(row, "类型码", self.blade_type_var, 4, ("无", "1", "2", "3"), rule_bg)
-        self.app.kit.choice(row, "CPU", self.blade_cpu_var, 8, BLADE_CPUS, rule_bg)
-        self.blade_processor_box = self.app.kit.choice(row, "处理器", self.blade_processor_var, 10, ("",) + BLADE_CORE_PROCESSORS, rule_bg)
+        row = tk.Frame(rule, bg=RULE_BG)
+        row.pack(fill="x", pady=(10, 0))
+        self.app.kit.choice(row, "系列", self.blade_series_var, 6, BLADE_SERIES, RULE_BG)
+        self.blade_type_box = self.app.kit.choice(row, "类型码", self.blade_type_var, 4, ("无", "1", "2", "3"), RULE_BG)
+        self.app.kit.choice(row, "CPU", self.blade_cpu_var, 8, BLADE_CPUS, RULE_BG)
+        self.blade_processor_box = self.app.kit.choice(row, "处理器", self.blade_processor_var, 10, ("",) + BLADE_CORE_PROCESSORS, RULE_BG)
         self.blade_processor_box.configure(state="normal")
-        row = tk.Frame(rule, bg=rule_bg)
-        row.pack(fill="x", pady=(8, 0))
-        self.app.kit.field(row, "内存GB", self.blade_mem_var, 6, rule_bg)
-        self.app.kit.field(row, "磁盘", self.blade_disk_var, 6, rule_bg)
-        self.app.kit.choice(row, "", self.blade_disk_unit_var, 3, ("G", "T"), rule_bg)
-        self.app.kit.field(row, "显卡", self.blade_gpu_var, 12, rule_bg)
-        self.app.kit.choice(row, "分辨率", self.blade_res_var, 8, tuple(self._resolution_label(code) for code, _label in BLADE_RESOLUTIONS), rule_bg)
-        row = tk.Frame(rule, bg=rule_bg)
-        row.pack(fill="x", pady=(8, 0))
-        self.app.kit.field(row, "机箱U", self.blade_height_var, 4, rule_bg)
-        self.app.kit.field(row, "刀片数", self.blade_count_var, 4, rule_bg)
-        self.app.kit.choice(row, "插板", self.blade_pos_var, 8, ("不填",) + tuple(self._position_label(code) for code, _label in BLADE_POSITIONS), rule_bg)
+        row = tk.Frame(rule, bg=RULE_BG)
+        row.pack(fill="x", pady=(10, 0))
+        self.app.kit.field(row, "内存GB", self.blade_mem_var, 6, RULE_BG)
+        self.app.kit.field(row, "磁盘", self.blade_disk_var, 6, RULE_BG)
+        self.app.kit.choice(row, "", self.blade_disk_unit_var, 3, ("G", "T"), RULE_BG)
+        self.app.kit.field(row, "显卡", self.blade_gpu_var, 12, RULE_BG)
+        self.app.kit.choice(row, "分辨率", self.blade_res_var, 8, tuple(self._resolution_label(code) for code, _label in BLADE_RESOLUTIONS), RULE_BG)
+        row = tk.Frame(rule, bg=RULE_BG)
+        row.pack(fill="x", pady=(10, 0))
+        self.app.kit.field(row, "机箱U", self.blade_height_var, 4, RULE_BG)
+        self.app.kit.field(row, "刀片数", self.blade_count_var, 4, RULE_BG)
+        self.app.kit.choice(row, "插板", self.blade_pos_var, 8, ("不填",) + tuple(self._position_label(code) for code, _label in BLADE_POSITIONS), RULE_BG)
         tk.Checkbutton(
-            row, text="非独享 S", variable=self.blade_shared_var, bg=rule_bg, fg=TEXT,
-            activebackground=rule_bg, activeforeground=TEXT, selectcolor=PANEL,
+            row, text="非独享 S", variable=self.blade_shared_var, bg=RULE_BG, fg=TEXT,
+            activebackground=RULE_BG, activeforeground=TEXT, selectcolor=PANEL,
+            highlightthickness=0, bd=0,
         ).pack(side="left")
 
-        preview = tk.Frame(blade, bg=preview_bg, padx=10, pady=8, highlightthickness=1, highlightbackground="#8fbfa8")
-        preview.pack(fill="x", padx=(16, 0), pady=(8, 0))
-        tk.Label(preview, text="生成的 FRU", bg=preview_bg, fg=GREEN, font=(self.app.ui_font[0], 10, "bold")).pack(anchor="w")
-        row = tk.Frame(preview, bg=preview_bg)
-        row.pack(fill="x", pady=(8, 0))
-        self.app.kit.field(row, "槽位", self.blade_slot_var, 6, preview_bg)
-        self.app.kit.field(row, "厂家", self.blade_mfg_var, 14, preview_bg)
-        row = tk.Frame(preview, bg=preview_bg)
-        row.pack(fill="x", pady=(8, 0))
-        tk.Label(row, text="产品名", bg=preview_bg, fg=TEXT).pack(side="left")
-        name = tk.Entry(
-            row, textvariable=self.blade_pname_var, bg=preview_bg, fg=GREEN, readonlybackground=preview_bg,
-            relief="flat", width=46, highlightthickness=1, highlightbackground=LINE, highlightcolor=GREEN,
-            state="readonly", font=(self.app.ui_font[0], 11, "bold"),
-        )
-        name.pack(side="left", padx=(6, 12), ipady=4)
+        preview = tk.Frame(blade, bg=PREVIEW_BG, padx=12, pady=10, highlightthickness=1, highlightbackground=LINE)
+        preview.pack(fill="x", pady=(10, 0))
+        tk.Label(preview, text="生成的 FRU", bg=PREVIEW_BG, fg=GREEN, font=(self.app.ui_font[0], 10, "bold")).pack(anchor="w")
+        row = tk.Frame(preview, bg=PREVIEW_BG)
+        row.pack(fill="x", pady=(10, 0))
+        self.app.kit.field(row, "槽位", self.blade_slot_var, 6, PREVIEW_BG)
+        self.app.kit.field(row, "厂家", self.blade_mfg_var, 14, PREVIEW_BG)
+        row = tk.Frame(preview, bg=PREVIEW_BG)
+        row.pack(fill="x", pady=(10, 0))
+        tk.Label(row, text="产品名", bg=PREVIEW_BG, fg=MUTED).pack(side="left")
+        name = self.app.kit.entry(row, self.blade_pname_var, 46, PREVIEW_BG, GREEN, readonly=True, bold=True)
+        name.pack(side="left", padx=(6, 14), ipady=4)
         self.blade_pname_hint_label = tk.Label(
-            preview, textvariable=self.blade_pname_hint, bg=preview_bg, fg=RED, anchor="w", justify="left", wraplength=980,
+            preview, textvariable=self.blade_pname_hint, bg=PREVIEW_BG, fg=RED, anchor="w", justify="left", wraplength=980,
         )
         self.blade_pname_hint_label.pack(anchor="w", pady=(4, 0))
-        row = tk.Frame(preview, bg=preview_bg)
-        row.pack(fill="x", pady=(8, 0))
-        self.app.kit.field(row, "序列号", self.blade_serial_var, 20, preview_bg)
-        self.app.kit.field(row, "资产标签", self.blade_atag_var, 16, preview_bg)
-        actions = tk.Frame(preview, bg=preview_bg)
-        actions.pack(anchor="w", pady=(8, 0))
+        row = tk.Frame(preview, bg=PREVIEW_BG)
+        row.pack(fill="x", pady=(10, 0))
+        self.app.kit.field(row, "序列号", self.blade_serial_var, 20, PREVIEW_BG)
+        self.app.kit.field(row, "资产标签", self.blade_atag_var, 16, PREVIEW_BG)
+        actions = tk.Frame(preview, bg=PREVIEW_BG)
+        actions.pack(anchor="w", pady=(12, 0))
         self.blade_read_btn = self.app.kit.button(actions, "读取", self.read_fru, "read", "blue")
         self.blade_write_btn = self.app.kit.button(actions, "下发", self.write_fru, "send", "green")
         for button in (self.blade_read_btn, self.blade_write_btn):
-            button.pack(side="left", padx=(0, 4))
+            button.pack(side="left", padx=(0, 6))
         for variable in (
             self.blade_series_var, self.blade_type_var, self.blade_cpu_var, self.blade_processor_var,
             self.blade_mem_var, self.blade_disk_var, self.blade_disk_unit_var, self.blade_gpu_var,

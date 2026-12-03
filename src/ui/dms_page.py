@@ -38,31 +38,25 @@ class DmsPage:
         self.dms_status.configure(fg=color)
 
     def _build(self) -> None:
-        card = tk.Frame(self.frame, bg=PANEL, padx=12, pady=10, highlightthickness=1, highlightbackground="#7aa2c8")
-        card.grid(row=0, column=0, sticky="ew", padx=12, pady=(8, 4))
-        tk.Label(
-            card, text="DMS 配置", bg=PANEL, fg=BLUE, image=self.app.kit.icon("link"), compound="left",
-            font=(self.app.ui_font[0], 11, "bold"),
-        ).pack(anchor="w")
-        tk.Label(
-            card, text="读取和修改 /etc/ipmi/chmc.conf 里的 wss 地址。下发后执行 systemctl restart chmc。",
-            bg=PANEL, fg=MUTED, anchor="w",
-        ).pack(anchor="w", pady=(6, 0))
+        outer, card = self.app.kit.card(self.frame, BLUE)
+        outer.grid(row=0, column=0, sticky="ew", padx=16, pady=(12, 8))
+        self.app.kit.heading(card, "DMS 配置", "link", BLUE)
+        self.app.kit.caption(card, "读取和修改 /etc/ipmi/chmc.conf 里的 wss 地址。下发后执行 systemctl restart chmc。")
         self.dms_status_var = tk.StringVar(value="点击「读取」获取设备上的 DMS 配置")
         self.dms_status = tk.Label(card, textvariable=self.dms_status_var, bg=PANEL, fg=MUTED, anchor="w")
-        self.dms_status.pack(anchor="w", pady=(6, 0))
+        self.dms_status.pack(anchor="w", pady=(8, 0))
         row = tk.Frame(card, bg=PANEL)
-        row.pack(fill="x", pady=(8, 0))
+        row.pack(fill="x", pady=(12, 0))
         self.dms_ip_var = tk.StringVar()
         self.dms_port_var = tk.StringVar()
         self.app.kit.field(row, "DMS IP", self.dms_ip_var, 16)
         self.app.kit.field(row, "端口", self.dms_port_var, 8)
         actions = tk.Frame(card, bg=PANEL)
-        actions.pack(anchor="w", pady=(8, 0))
+        actions.pack(anchor="w", pady=(12, 0))
         self.dms_read_btn = self.app.kit.button(actions, "读取", self.read_endpoint, "read", "blue")
         self.dms_write_btn = self.app.kit.button(actions, "下发", self.write_endpoint, "send", "green")
         for button in (self.dms_read_btn, self.dms_write_btn):
-            button.pack(side="left", padx=(0, 4))
+            button.pack(side="left", padx=(0, 6))
 
     def read_endpoint(self) -> None:
         host, user, password = self.app.login()
