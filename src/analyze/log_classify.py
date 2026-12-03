@@ -81,6 +81,12 @@ RX_HOLD = re.compile(r"slot#(\d+)\s+\(S(\d+)\)\s+(\w+),\s*ignore new state:\s*(\
 RX_PWR_USAGE = re.compile(
     r"slot#(\d+)\s+\(S(\d+)\)\s+brd power:\s*V=([0-9.]+)\s+I=([0-9.]+)\s+P=([0-9.]+)"
 )
+RX_PWR_QUERY = re.compile(
+    r"slot#(\d+)\s+\(S(\d+)\)\s+tx source=(\S+)\s+netfn=\S+\s+cmd=\S+\s+sensor=(\d+)"
+)
+RX_PWR_REFRESH = re.compile(r"slot#(\d+)\s+\(S(\d+)\)\s+query power state(?:\s+\(([^)]+)\))?")
+RX_PWR_DONE = re.compile(r"slot#(\d+)\s+\(S(\d+)\)\s+report power state after query:\s*(\S+)")
+RX_PWR_SKIP = re.compile(r"slot#(\d+)\s+\(S(\d+)\)\s+power report in flight, skip force report")
 RX_PRESENT = re.compile(r"slot#(\d+)\s+\(S(\d+)\)\s+(present|absent)")
 RX_ALERT = re.compile(r"(\S+)\s+send alert id=(\d+)\s+val=(\S+)\s+clear=(\d+)")
 RX_PWR_ALERT = re.compile(
@@ -225,13 +231,13 @@ def classify(func: str, level: str, msg: str) -> list[dict]:
         target = f"FRU槽位 {slot}"
         extra = {"slot": int(slot), "action": action, "phase": outcome}
         if outcome == "done":
-            return [_op("fru", f"{target} {name}完成", target, "已完成", "fru_done", extra=extra)]
+            return [_op("power", f"{target} {name}完成", target, "已完成", "fru_done", extra=extra)]
         if outcome == "timeout":
             which = f"，第 {retry} 次查询电源" if retry else ""
-            return [_op("fru", f"{target} {name}超时{which}", target, "超时", "fru_timeout", extra=extra)]
+            return [_op("power", f"{target} {name}超时{which}", target, "超时", "fru_timeout", extra=extra)]
         if outcome == "failed after retry":
-            return [_op("fru", f"{target} {name}重试后失败", target, "重试后失败", "fru_fail", extra=extra)]
-        return [_op("fru", f"{target} {name}启动失败", target, "启动失败", "fru_boot_fail", extra=extra)]
+            return [_op("power", f"{target} {name}重试后失败", target, "重试后失败", "fru_fail", extra=extra)]
+        return [_op("power", f"{target} {name}启动失败", target, "启动失败", "fru_boot_fail", extra=extra)]
 
     if func == "bmc_fru_cache":
         m = RX_FRU_HEADER.search(msg)
@@ -326,15 +332,79 @@ def classify(func: str, level: str, msg: str) -> list[dict]:
             return []
         slot, _cur, word, held = m.groups()
         label = state_name(held, word)
+        target = f"FRU槽位 {slot}"
+        return [
+            _op(
+                "power",
+                f"{target} 查询响应：停在 {label}",
+                target,
+                "已响应",
+                "power_rsp",
+            ),
+            _op(
+                "blade_power",
+                f"{target} {power_cn(word)}，停在 {label}",
+                target,
+                "保持",
+                "boot_hold",
+                listed=False,
+                extra={"slot": int(slot), "code": held, "word": word, "phase": "hold"},
+            ),
+        ]
+
+    if func == "bmc_cmd_get_power_state":
+        m = RX_PWR_QUERY.search(msg)
+        if not m:
+            return [_raw("power", msg, "", "已查询")]
+        slot, code, _source, _sensor = m.groups()
+        target = f"FRU槽位 {slot}"
         return [_op(
-            "blade_power",
-            f"FRU槽位 {slot} {power_cn(word)}，停在 {label}",
-            f"FRU槽位 {slot}",
-            "保持",
-            "boot_hold",
-            listed=False,
-            extra={"slot": int(slot), "code": held, "word": word, "phase": "hold"},
+            "power",
+            f"{target} 查询电源状态",
+            target,
+            state_name(code),
+            "power_query",
         )]
+
+    if func == "brd_power_state_refresh_query":
+        m = RX_PWR_REFRESH.search(msg)
+        if not m:
+            return [_raw("power", msg, "", "重新查询")]
+        slot, code, why = m.groups()
+        target = f"FRU槽位 {slot}"
+        reason = "控制失败，" if why == "ctrl fail" else ""
+        return [_op(
+            "power",
+            f"{target} {reason}重新查询电源状态",
+            target,
+            state_name(code),
+            "power_requery",
+        )]
+
+    if func == "brd_power_state_query_done":
+        m = RX_PWR_DONE.search(msg)
+        if m:
+            slot, _code, state = m.groups()
+            target = f"FRU槽位 {slot}"
+            return [_op(
+                "power",
+                f"{target} 查询响应：{power_cn(state)}",
+                target,
+                "已响应",
+                "power_rsp",
+            )]
+        m = RX_PWR_SKIP.search(msg)
+        if m:
+            slot, _code = m.groups()
+            target = f"FRU槽位 {slot}"
+            return [_op(
+                "power",
+                f"{target} 查询响应已在上报，跳过",
+                target,
+                "已跳过",
+                "power_rsp_skip",
+            )]
+        return []
 
     if func == "brd_pwr_usage_on_reply":
         m = RX_PWR_USAGE.search(msg)

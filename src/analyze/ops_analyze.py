@@ -632,13 +632,37 @@ def _brief(analysis: Analysis, first_error: dict | None) -> list[str]:
         f"{len(analysis.files)} 个文件，{analysis.line_count:,} 行"
         f"（无法解析 {analysis.bad:,} 行）。"
     ]
-    power = c.get("power", 0)
-    if power:
+    if c.get("power"):
+        issued = s.get("power_wakeup", 0) + s.get("power_sleep", 0) + s.get("power_other", 0)
+        bits = []
+        if issued:
+            named = []
+            if s.get("power_wakeup"):
+                named.append(f"唤醒 {s['power_wakeup']:,}")
+            if s.get("power_sleep"):
+                named.append(f"休眠 {s['power_sleep']:,}")
+            if s.get("power_other"):
+                named.append(f"其他 {s['power_other']:,}")
+            detail = "：" + "，".join(named) if named else ""
+            bits.append(f"下发 {issued:,} 次{detail}")
+        queried = s.get("power_query", 0) + s.get("power_requery", 0)
+        if queried:
+            bits.append(f"查询电源状态 {queried:,} 次")
+        if s.get("power_rsp"):
+            bits.append(f"查询响应 {s.get('power_rsp', 0):,} 次")
+        if s.get("fru_timeout"):
+            bits.append(f"超时 {s.get('fru_timeout', 0):,} 次")
+        if s.get("fru_done"):
+            bits.append(f"完成 {s.get('fru_done', 0):,} 次")
+        failed = s.get("fru_fail", 0) + s.get("fru_boot_fail", 0)
+        if failed:
+            bits.append(f"失败 {failed:,} 次")
+        if bits:
+            lines.append("电源控制：" + "，".join(bits) + "。")
+    if s.get("fru_run") or s.get("fru_reject") or s.get("fru_skip"):
         lines.append(
-            f"电源控制下发 {power:,} 次：唤醒 {s.get('power_wakeup', 0):,} 次，"
-            f"休眠 {s.get('power_sleep', 0):,} 次。"
             f"FRU 执行 {s.get('fru_run', 0):,} 次，拒绝 {s.get('fru_reject', 0):,} 次，"
-            f"跳过 {s.get('fru_skip', 0):,} 次，完成 {s.get('fru_done', 0):,} 次。"
+            f"跳过 {s.get('fru_skip', 0):,} 次。"
         )
     led = c.get("led", 0)
     if led:
@@ -829,7 +853,10 @@ def self_test() -> None:
         ("brd_fru_print", "I", " product: BC-I3-13100-M128-D2T-B", None),
         ("brd_fru_ctrl", "I", "slot#3 (S10) already at <bc wakeup> target (S10), skip fru ctrl", "跳过"),
         ("brd_power_state_change", "I", "slot#7 (S0) power state -> on", "上电"),
-        ("brd_power_state_cmp", "W", "slot#8 (S6) booting, ignore new state: 6", "停在 S6"),
+        ("brd_power_state_cmp", "W", "slot#8 (S6) booting, ignore new state: 6", "查询响应：停在 S6"),
+        ("bmc_cmd_get_power_state", "I", "slot#8 (S6) tx source=power_state_poll netfn=0x04 cmd=0x2d sensor=0", "查询电源状态"),
+        ("brd_power_state_refresh_query", "I", "slot#8 (S6) query power state (ctrl fail)", "重新查询电源状态"),
+        ("brd_power_state_query_done", "I", "slot#8 (S6) report power state after query: unknown", "查询响应：未知"),
         ("brd_pwr_usage_on_reply", "D", "slot#8 (S6) brd power: V=12.2 I=5.0 P=60.6 (netfn=0x3a len=6)", "60.6W"),
         ("pwr_ctrl_check", "I", "slot#3 (S0) <bc wakeup> done", "FRU槽位 3 唤醒完成"),
         ("pwr_ctrl_check", "W", "slot#3 (S10) <bc on> timeout, query power state: retry 6", "FRU槽位 3 上电超时，第 6 次查询电源"),
