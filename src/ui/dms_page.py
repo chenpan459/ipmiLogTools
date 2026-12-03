@@ -5,7 +5,7 @@ from __future__ import annotations
 import tkinter as tk
 from tkinter import messagebox, ttk
 
-from ui.theme import BG, BLUE, MUTED, PANEL
+from ui.theme import BG, BLUE, GREEN, MUTED, PANEL, RED
 
 
 class DmsPage:
@@ -19,9 +19,23 @@ class DmsPage:
     def action_buttons(self) -> tuple[tk.Button, tk.Button]:
         return (self.dms_read_btn, self.dms_write_btn)
 
-    def set_endpoint(self, ip: str, port: str) -> None:
+    def set_endpoint(self, ip: str, port: str, *, written: bool = False) -> None:
         self.dms_ip_var.set(ip)
         self.dms_port_var.set(port)
+        if written:
+            self._show_status(f"已下发 {ip} {port}，并重启 chmc", GREEN)
+        else:
+            self._show_status(f"已读取设备配置：{ip} {port}", GREEN)
+
+    def show_pending(self, message: str) -> None:
+        self._show_status(message, MUTED)
+
+    def show_error(self, message: str) -> None:
+        self._show_status(message, RED)
+
+    def _show_status(self, message: str, color: str) -> None:
+        self.dms_status_var.set(message)
+        self.dms_status.configure(fg=color)
 
     def _build(self) -> None:
         card = tk.Frame(self.frame, bg=PANEL, padx=12, pady=10, highlightthickness=1, highlightbackground="#7aa2c8")
@@ -34,6 +48,9 @@ class DmsPage:
             card, text="读取和修改 /etc/ipmi/chmc.conf 里的 wss 地址。下发后执行 systemctl restart chmc。",
             bg=PANEL, fg=MUTED, anchor="w",
         ).pack(anchor="w", pady=(6, 0))
+        self.dms_status_var = tk.StringVar(value="点击「读取」获取设备上的 DMS 配置")
+        self.dms_status = tk.Label(card, textvariable=self.dms_status_var, bg=PANEL, fg=MUTED, anchor="w")
+        self.dms_status.pack(anchor="w", pady=(6, 0))
         row = tk.Frame(card, bg=PANEL)
         row.pack(fill="x", pady=(8, 0))
         self.dms_ip_var = tk.StringVar()

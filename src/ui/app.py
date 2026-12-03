@@ -45,7 +45,6 @@ class DesktopApp:
         self._device_host = ""
         self._device_dms_ip = ""
         self._device_dms_port = ""
-        self._device_dms_error = ""
         self._linked_host = ""
         self.ui_font = ("Microsoft YaHei UI", 10) if sys.platform == "win32" else ("TkDefaultFont", 10)
         self.mono = ("Consolas", 10) if sys.platform == "win32" else ("TkFixedFont", 10)
@@ -320,9 +319,10 @@ class DesktopApp:
             self._device_host = host
             self._device_dms_ip = ""
             self._device_dms_port = ""
-            self._device_dms_error = ""
         self._set_device_busy(True)
         self.set_status(message)
+        if kind == "dms_read":
+            self.dms_page.show_pending("正在读取 DMS 配置…")
         threading.Thread(
             target=self._device_worker, args=(kind, host, user, password, image, dms, command), daemon=True,
         ).start()
@@ -340,14 +340,9 @@ class DesktopApp:
             version = ""
             dms_ip = ""
             dms_port = ""
-            dms_error = ""
             if kind == "connect":
                 version = read_chassis_version(host, user, password)
                 text = f"已连接 {host}，机框版本 {version}"
-                try:
-                    dms_ip, dms_port = read_dms_endpoint(host, user, password)
-                except Exception as exc:  # noqa: BLE001 - connection itself already succeeded
-                    dms_error = str(exc)
             elif kind == "fetch":
                 folder, count = fetch_logs(host, user, password, progress)
                 dest = str(folder)
@@ -373,7 +368,6 @@ class DesktopApp:
                 self._device_version = version
                 self._device_dms_ip = dms_ip
                 self._device_dms_port = dms_port
-                self._device_dms_error = dms_error
                 self._device_error = ""
         except Exception as exc:  # noqa: BLE001 - shown in the window
             failed = {
@@ -401,7 +395,6 @@ class DesktopApp:
             version = self._device_version
             dms_ip = self._device_dms_ip
             dms_port = self._device_dms_port
-            dms_error = self._device_dms_error
         if state == "running":
             self.set_status(message)
             self.root.after(200, self._poll_device)
@@ -412,6 +405,8 @@ class DesktopApp:
                 self.chassis_page.show_output(error or message)
             elif self._device_kind.startswith("fru_"):
                 self.blade_page.show_output(error or message)
+            elif self._device_kind in {"dms_read", "dms_write"}:
+                self.dms_page.show_error(error or message)
             self.set_status(error or message)
             messagebox.showerror("设备", error or message)
             with self._device_lock:
@@ -423,11 +418,11 @@ class DesktopApp:
                 self._device_dest = ""
                 kind = self._device_kind
                 host = self._device_host
-            if dms_ip:
-                self.dms_page.set_endpoint(dms_ip, dms_port)
+            if kind in {"dms_read", "dms_write"} and dms_ip:
+                self.dms_page.set_endpoint(dms_ip, dms_port, written=(kind == "dms_write"))
             if kind == "connect":
                 self._set_link(host, version)
-                self.set_status(f"已连接，但读取 DMS 配置失败：{dms_error}" if dms_error else "")
+                self.set_status(message)
             elif kind == "fru_blade_read":
                 self.blade_page.show_output(message)
                 self.blade_page.apply_fields(message)
@@ -442,6 +437,9 @@ class DesktopApp:
             elif kind == "fru_chassis_write":
                 self.chassis_page.show_output(message)
                 self.set_status("FRU 已写入")
+            elif kind == "dms_write":
+                self.set_status(message)
+                messagebox.showinfo("下发 DMS", message)
             else:
                 self.set_status(message)
             if dest:

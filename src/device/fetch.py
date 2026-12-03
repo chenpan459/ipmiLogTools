@@ -443,8 +443,7 @@ def read_chassis_version(host: str, user: str, password: str) -> str:
         sftp = client.open_sftp()
         try:
             sftp.stat(REMOTE_LOG_DIR)
-            with sftp.open(OS_RELEASE, "r") as handle:
-                text = handle.read().decode("utf-8", "replace")
+            text = _read_text(sftp, OS_RELEASE)
         finally:
             sftp.close()
     finally:
