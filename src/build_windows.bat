@@ -41,7 +41,16 @@ if errorlevel 1 (
 )
 
 if exist "%~dp0build" rmdir /s /q "%~dp0build"
-if exist "%~dp0..\release" rmdir /s /q "%~dp0..\release"
+set "OUT=%~dp0..\release"
+if exist "%OUT%\CHMC日志分析.exe" (
+  del /f /q "%OUT%\CHMC日志分析.exe"
+  if exist "%OUT%\CHMC日志分析.exe" (
+    %PY% "%~dp0winutil\win_msg.py" exe-busy
+    pause
+    exit /b 1
+  )
+)
+if exist "%OUT%" rmdir /s /q "%OUT%"
 if exist "%~dp0platform" rmdir /s /q "%~dp0platform"
 
 %PY% "%~dp0winutil\win_msg.py" packaging

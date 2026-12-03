@@ -8,6 +8,10 @@ MESSAGES = {
     "pip-fail": "PyInstaller 安装失败。",
     "packaging": "正在打包，请稍候。",
     "package-fail": "打包失败。",
+    "exe-busy": (
+        "CHMC日志分析.exe 正在运行，无法覆盖。\n"
+        "请先关闭这个程序，再重新双击 build_windows.bat。"
+    ),
     "no-exe": "打包结束，但没有找到 exe。",
     "no-dll": "输出目录里没有 Python 运行库 python3*.dll，程序无法启动。",
     "build-stub": (

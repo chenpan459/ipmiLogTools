@@ -9,6 +9,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from device.fetch import (
+    DEFAULT_HOST,
     DEFAULT_PASSWORD,
     DEFAULT_USER,
     fetch_logs,
@@ -23,6 +24,7 @@ from winutil.win_shell import install_windows_drop
 from ui.blade_page import BladePage
 from ui.chassis_page import ChassisPage
 from ui.dms_page import DmsPage
+from ui.ssh_page import SshPage
 from ui.jobs import Analyzer
 from ui.kit import UiKit
 from ui.log_page import LogPage
@@ -154,7 +156,7 @@ class DesktopApp:
         controls = tk.Frame(device, bg=PANEL)
         controls.pack(fill="x")
         tk.Label(controls, text="设备 IP", bg=PANEL, fg=TEXT).pack(side="left")
-        self.host_var = tk.StringVar()
+        self.host_var = tk.StringVar(value=DEFAULT_HOST)
         tk.Entry(
             controls, textvariable=self.host_var, bg=PANEL, fg=TEXT, insertbackground=TEXT,
             relief="flat", width=16, highlightthickness=1, highlightbackground=LINE, highlightcolor=GREEN,
@@ -200,6 +202,7 @@ class DesktopApp:
         self.blade_page = BladePage(self, notebook)
         self.chassis_page = ChassisPage(self, notebook)
         self.dms_page = DmsPage(self, notebook)
+        self.ssh_page = SshPage(self, notebook)
 
     def accept_dropped(self, paths: list[str]) -> None:
         self.log_page.accept_dropped(paths)

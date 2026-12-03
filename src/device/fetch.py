@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import json
+import queue
 import re
 import shlex
 import stat
 import sys
+import threading
 from pathlib import Path
 
 REMOTE_LOG_DIR = "/var/log/ipmi"
 OS_RELEASE = "/etc/os-release"
 REMOTE_IMAGE_DIR = "/root"
 CHMC_CONF = "/etc/ipmi/chmc.conf"
+DEFAULT_HOST = "172.21.65.123"
 DEFAULT_USER = "root"
 DEFAULT_PASSWORD = "bangyan"
 _BY_VERSION = re.compile(r"^BY_VERSION=(\"(?P<quoted>[^\"]*)\"|(?P<plain>[^\s#]+))", re.M)
@@ -549,3 +552,90 @@ def fetch_logs(host: str, user: str, password: str, progress) -> tuple[Path, int
     finally:
         client.close()
     return dest, len(files)
+
+
+_SHELL_ANSI = re.compile(
+    r"\x1b\[[0-?]*[ -/]*[@-~]"
+    r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"
+    r"|\x1b[@-Z\\-_]"
+)
+
+
+def shell_pieces(text: str) -> list[str]:
+    """去掉终端颜色码，并把回车、换行和退格拆成单独片段。"""
+    cleaned = _SHELL_ANSI.sub("", text).replace("\x7f", "\b")
+    return re.findall(r"\r\n|\n|\r|\x08|[^\r\n\x08]+", cleaned)
+
+
+class ShellSession:
+    """保持一条交互式 SSH shell，供界面持续读写。"""
+
+    def __init__(self) -> None:
+        self._client = None
+        self._channel = None
+        self._queue: queue.Queue = queue.Queue()
+        self._stop = threading.Event()
+
+    def open(self, host: str, user: str, password: str) -> None:
+        host = normalize_host(host)
+        client = _client(host, user, password)
+        channel = client.invoke_shell(term="xterm", width=120, height=40)
+        channel.settimeout(0.2)
+        self._client = client
+        self._channel = channel
+        self._stop.clear()
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self) -> None:
+        channel = self._channel
+        while channel is not None and not self._stop.is_set():
+            try:
+                data = channel.recv(65536)
+            except TimeoutError:
+                if self._stop.is_set():
+                    return
+                if channel.exit_status_ready():
+                    self._queue.put(None)
+                    return
+                continue
+            except Exception as exc:
+                if self._stop.is_set():
+                    return
+                self._queue.put(exc)
+                return
+            if not data:
+                self._queue.put(None)
+                return
+            self._queue.put(data.decode("utf-8", "replace"))
+
+    def send(self, text: str) -> None:
+        channel = self._channel
+        if channel is None or channel.closed:
+            raise RuntimeError("SSH 还没有登录")
+        channel.send(text)
+
+    def drain(self) -> list:
+        items = []
+        while True:
+            try:
+                items.append(self._queue.get_nowait())
+            except queue.Empty:
+                return items
+
+    def close(self) -> None:
+        self._stop.set()
+        channel = self._channel
+        client = self._client
+        self._channel = None
+        self._client = None
+        if channel is not None:
+            try:
+                channel.close()
+            except Exception:
+                pass
+        if client is not None:
+            try:
+                client.close()
+            except Exception:
+                pass
+
