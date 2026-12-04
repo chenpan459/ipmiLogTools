@@ -23,6 +23,7 @@ COLUMN_WIDTH = {
     "对象": 200,
     "功耗变化": 150,
     "状态": 140,
+    "结果": 148,
 }
 COLUMN_STRETCH = {"代表原文", "结论", "对象", "位置"}
 # 表头用色块标出列，单元格用同色的浅底，相邻列不会混在一起。
@@ -476,6 +477,9 @@ class LogPage:
             "rows": rows,
             "selected": None,
             "widths": [],
+            "pref": [COLUMN_WIDTH.get(name, 72) for name in columns],
+            "sized": set(),
+            "drag": None,
             "head": head,
             "body": body,
         }
@@ -483,9 +487,16 @@ class LogPage:
             self.row_by_iid[str(index)] = row
         body.bind("<Configure>", self._layout_table)
         body.bind("<Button-1>", self._click_table)
+        body.bind("<B1-Motion>", self._drag_column)
+        body.bind("<ButtonRelease-1>", self._end_drag)
+        body.bind("<Motion>", self._hover_edge)
         body.bind("<MouseWheel>", self._wheel_table)
         body.bind("<Button-4>", self._wheel_table)
         body.bind("<Button-5>", self._wheel_table)
+        head.bind("<Button-1>", self._press_head)
+        head.bind("<B1-Motion>", self._drag_column)
+        head.bind("<ButtonRelease-1>", self._end_drag)
+        head.bind("<Motion>", self._hover_edge)
         self._layout_table()
 
     def _layout_table(self, _event=None) -> None:
@@ -496,10 +507,13 @@ class LogPage:
         if width <= 1:
             return
         columns = table["columns"]
-        bases = [COLUMN_WIDTH.get(name, 72) for name in columns]
+        bases = list(table["pref"])
         widths = list(bases)
         extra = width - sum(bases)
-        stretch = [index for index, name in enumerate(columns) if name in COLUMN_STRETCH]
+        stretch = [
+            index for index, name in enumerate(columns)
+            if name in COLUMN_STRETCH and index not in table["sized"]
+        ]
         if extra > 0 and stretch:
             share, remain = divmod(extra, len(stretch))
             for offset, index in enumerate(stretch):
@@ -566,9 +580,66 @@ class LogPage:
                 hi = mid - 1
         return (text[:lo] + ellipsis) if lo else ellipsis
 
+    def _edge_index(self, canvas_x: float) -> int | None:
+        table = self._table
+        if not table or not table["widths"]:
+            return None
+        acc = 0.0
+        best = None
+        best_dist = 6.0
+        for index, column_w in enumerate(table["widths"]):
+            acc += column_w
+            dist = abs(canvas_x - acc)
+            if dist <= best_dist:
+                best = index
+                best_dist = dist
+        return best
+
+    def _hover_edge(self, event) -> None:
+        table = self._table
+        if not table:
+            return
+        canvas = event.widget
+        edge = self._edge_index(canvas.canvasx(event.x))
+        canvas.configure(cursor="sb_h_double_arrow" if edge is not None or table.get("drag") else "")
+
+    def _press_head(self, event) -> None:
+        table = self._table
+        if not table:
+            return
+        x = table["head"].canvasx(event.x)
+        edge = self._edge_index(x)
+        if edge is not None:
+            self._begin_drag(edge, x)
+
+    def _begin_drag(self, index: int, canvas_x: float) -> None:
+        table = self._table
+        if not table:
+            return
+        table["drag"] = {"index": index, "x": canvas_x, "width": table["pref"][index]}
+        table["sized"].add(index)
+
+    def _drag_column(self, event) -> None:
+        table = self._table
+        if not table or not table.get("drag"):
+            return
+        drag = table["drag"]
+        x = event.widget.canvasx(event.x)
+        table["pref"][drag["index"]] = max(56, int(drag["width"] + x - drag["x"]))
+        self._layout_table()
+
+    def _end_drag(self, _event=None) -> None:
+        if self._table:
+            self._table["drag"] = None
+
     def _click_table(self, event) -> None:
         table = self._table
         if not table:
+            return
+        x = table["body"].canvasx(event.x)
+        edge = self._edge_index(x)
+        if edge is not None:
+            self._begin_drag(edge, x)
             return
         y = table["body"].canvasy(event.y)
         index = int(y // ROW_H)

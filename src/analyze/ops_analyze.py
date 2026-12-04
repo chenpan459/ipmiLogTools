@@ -29,6 +29,9 @@ MONTHS = {
     "Jul": 7, "Aug": 8, "Sep": 9, "Oct": 10, "Nov": 11, "Dec": 12,
 }
 
+RX_IPMI_TX = re.compile(r"ipmba ipmi tx: slot=(\d+)")
+RX_IPMI_RSP_FAIL = re.compile(r"rsp parse failed rc=(-?\d+)")
+
 LINE_RE = re.compile(
     r"^([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d{2}:\d{2}:\d{2})\s+"
     r"\S+:\s+([A-Z]):\s+([A-Za-z_][A-Za-z0-9_]*):\s+(\d+)\s+\|\s+(.*)$"
@@ -186,6 +189,23 @@ def _signature(msg: str) -> str:
     return SIG_NUM.sub("N", text)
 
 
+def _ipmi_rsp_failure(func: str, msg: str, last_slot: int | None) -> tuple[str, str, str] | None:
+    """响应行没有槽位，槽位用最近一次 IPMI 下发。"""
+    if func != "smbus_ipmba_ipmi_recv_rsp":
+        return None
+    failed = RX_IPMI_RSP_FAIL.search(msg)
+    if not failed:
+        return None
+    rc = failed.group(1)
+    if last_slot is None:
+        return (f"IPMI 响应解析失败 rc={rc}", "槽位未知", f"ipmi-rsp-fail:?:{rc}")
+    return (
+        f"FRU槽位 {last_slot} IPMI 响应解析失败 rc={rc}",
+        f"FRU槽位 {last_slot}",
+        f"ipmi-rsp-fail:{last_slot}:{rc}",
+    )
+
+
 def _counts_as_issue(func: str, msg: str) -> bool:
     """重复的开机等待和状态码名称不另算异常，避免把同一次等待加成很大的数字。"""
     if func == "brd_power_state_cmp" and "ignore new state" in msg:
@@ -225,6 +245,7 @@ def analyze(path: str | Path, today: date | None = None, progress=None) -> Analy
     issue_acc: dict[str, dict] = {}
     power_acc: dict[int, dict] = {}
     first_error: dict | None = None
+    last_ipmi_slot: int | None = None
 
     total_files = len(edges)
     for index, edge in enumerate(edges, 1):
@@ -252,6 +273,10 @@ def analyze(path: str | Path, today: date | None = None, progress=None) -> Analy
                 levels[level] += 1
                 if func in PERIODIC:
                     periodic[func] += 1
+                if func == "mcu_msg_send":
+                    sent = RX_IPMI_TX.search(msg)
+                    if sent:
+                        last_ipmi_slot = int(sent.group(1))
                 if level == "E" and first_error is None:
                     first_error = {
                         "ts": ts, "file": edge.name, "line": lineno,
@@ -351,13 +376,16 @@ def analyze(path: str | Path, today: date | None = None, progress=None) -> Analy
                         group["func"] = func
                         group["title"] = spec["title"]
                 if level in ("W", "E") and _counts_as_issue(func, msg):
+                    located = _ipmi_rsp_failure(func, msg, last_ipmi_slot)
+                    title = located[0] if located else msg.strip()[:180]
+                    target = located[1] if located else func
                     issue = {
                         "ts": ts,
                         "level": level,
                         "cat": "issue",
                         "cat_label": "异常",
-                        "title": msg.strip()[:180],
-                        "target": func,
+                        "title": title,
+                        "target": target,
                         "result": "错误" if level == "E" else "警告",
                         "detail": msg,
                         "func": func,
@@ -366,7 +394,7 @@ def analyze(path: str | Path, today: date | None = None, progress=None) -> Analy
                         "path": str(edge.path),
                     }
                     analysis.issues.append(issue)
-                    sig = _signature(msg)
+                    sig = located[2] if located else _signature(msg)
                     bucket = issue_acc.get(sig)
                     if bucket is None:
                         issue_acc[sig] = {
@@ -374,12 +402,12 @@ def analyze(path: str | Path, today: date | None = None, progress=None) -> Analy
                             "count": 1,
                             "level": level,
                             "func": func,
-                            "sample": msg.strip()[:220],
+                            "sample": title,
                             "ts": ts,
                             "file": edge.name,
                             "line": lineno,
                             "path": str(edge.path),
-                            "title": msg.strip()[:180],
+                            "title": title,
                         }
                     else:
                         bucket["count"] += 1
@@ -657,6 +685,8 @@ def _brief(analysis: Analysis, first_error: dict | None) -> list[str]:
         failed = s.get("fru_fail", 0) + s.get("fru_boot_fail", 0)
         if failed:
             bits.append(f"失败 {failed:,} 次")
+        if s.get("power_report"):
+            bits.append(f"向 DMS 上报电源状态 {s.get('power_report', 0):,} 次")
         if bits:
             lines.append("电源控制：" + "，".join(bits) + "。")
     if s.get("fru_run") or s.get("fru_reject") or s.get("fru_skip"):
@@ -856,6 +886,8 @@ def self_test() -> None:
         ("brd_power_state_cmp", "W", "slot#8 (S6) booting, ignore new state: 6", "查询响应：停在 S6"),
         ("bmc_cmd_get_power_state", "I", "slot#8 (S6) tx source=power_state_poll netfn=0x04 cmd=0x2d sensor=0", "查询电源状态"),
         ("brd_power_state_refresh_query", "I", "slot#8 (S6) query power state (ctrl fail)", "重新查询电源状态"),
+        ("ws_send", "D", 'json msg: {"reqmsg":"report_brd_power_status","reqid":"a","reqdata":{"slot":5,"bc_power":"off"}}', "向 DMS 上报电源状态：下电"),
+        ("handle_ws_rx_msg", "D", 'json msg: {"resid":"a","resmsg":"report_brd_power_status","resdata":{"result":0,"slot":5}}', "DMS 确认"),
         ("brd_power_state_query_done", "I", "slot#8 (S6) report power state after query: unknown", "查询响应：未知"),
         ("brd_pwr_usage_on_reply", "D", "slot#8 (S6) brd power: V=12.2 I=5.0 P=60.6 (netfn=0x3a len=6)", "60.6W"),
         ("pwr_ctrl_check", "I", "slot#3 (S0) <bc wakeup> done", "FRU槽位 3 唤醒完成"),

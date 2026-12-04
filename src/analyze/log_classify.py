@@ -556,6 +556,24 @@ def classify(func: str, level: str, msg: str) -> list[dict]:
             extra={"model": model},
         )]
 
+    if func == "ws_send" and "report_brd_power_status" in msg:
+        slot = _json_str(msg, "slot")
+        state = _json_str(msg, "bc_power")
+        if not slot:
+            return [_raw("power", msg, "", "已上报")]
+        name = "未知" if state in ("", "none") else power_cn(state)
+        target = f"FRU槽位 {slot}"
+        return [_op("power", f"{target} 向 DMS 上报电源状态：{name}", target, "已上报", "power_report")]
+
+    if func == "handle_ws_rx_msg" and '"resmsg":"report_brd_power_status"' in msg:
+        slot = _json_str(msg, "slot")
+        result = _json_str(msg, "result")
+        target = f"FRU槽位 {slot}" if slot else "DMS"
+        if result == "0":
+            return [_op("power", f"DMS 确认 {target} 电源状态", target, "已确认", "power_report_ack")]
+        shown = result or "?"
+        return [_op("power", f"DMS 未确认 {target} 电源状态（result {shown}）", target, "未确认", "power_report_fail")]
+
     if func == "psu_process_udev_event":
         m = RX_PSU.search(msg)
         if not m:
@@ -565,6 +583,11 @@ def classify(func: str, level: str, msg: str) -> list[dict]:
         return [_op("psu", f"PSU{idx} 驱动{verb}，触发重新初始化", f"PSU{idx}", verb, f"psu_{how}")]
 
     return []
+
+
+def _json_str(msg: str, key: str) -> str:
+    matched = re.search(rf'"{key}"\s*:\s*"?([^",}}]+)"?', msg)
+    return matched.group(1) if matched else ""
 
 
 def _chassis_title(model: str, name: str, dms_lo: str | None, dms_hi: str | None) -> str:
