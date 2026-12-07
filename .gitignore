@@ -2,6 +2,7 @@ AnalyzedLog/
 # SSH 拉取的设备日志，目录名是设备 IP
 /[0-9]*.[0-9]*.[0-9]*.[0-9]*/
 cache/
+device_hosts.json
 *.sqlite
 
 __pycache__/

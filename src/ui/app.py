@@ -13,11 +13,14 @@ from device.fetch import (
     DEFAULT_PASSWORD,
     DEFAULT_USER,
     fetch_logs,
+    load_hosts,
     push_image,
     read_chassis_version,
     read_dms_endpoint,
+    remember_host,
     run_fru_command,
     start_upgrade,
+    valid_ipv4,
     write_dms_endpoint,
 )
 from winutil.win_shell import install_windows_drop
@@ -160,8 +163,13 @@ class DesktopApp:
         controls = tk.Frame(device, bg=PANEL, padx=16, pady=10)
         controls.pack(fill="x")
         tk.Label(controls, text="设备 IP", bg=PANEL, fg=MUTED).pack(side="left")
-        self.host_var = tk.StringVar(value=DEFAULT_HOST)
-        self.kit.entry(controls, self.host_var, 16).pack(side="left", padx=(6, 12), ipady=4)
+        self._hosts = load_hosts()
+        self.host_var = tk.StringVar(value=self._hosts[0] if self._hosts else DEFAULT_HOST)
+        self.host_box = ttk.Combobox(controls, textvariable=self.host_var, values=self._host_values(), width=16)
+        self.host_box.pack(side="left", padx=(6, 12), ipady=4)
+        self.host_box.bind("<<ComboboxSelected>>", self._save_host)
+        self.host_box.bind("<FocusOut>", self._save_host)
+        self.host_box.bind("<Return>", self._save_host)
         tk.Label(controls, text="用户", bg=PANEL, fg=MUTED).pack(side="left")
         self.user_var = tk.StringVar(value=DEFAULT_USER)
         self.kit.entry(controls, self.user_var, 10).pack(side="left", padx=(6, 12), ipady=4)
@@ -207,7 +215,23 @@ class DesktopApp:
     def pick_file(self) -> None:
         self.log_page.pick_file()
 
+    def _host_values(self) -> list[str]:
+        values = list(self._hosts)
+        if DEFAULT_HOST not in values:
+            values.append(DEFAULT_HOST)
+        return values
+
+    def _save_host(self, _event=None) -> None:
+        text = self.host_var.get().strip()
+        try:
+            valid_ipv4(text)
+        except ValueError:
+            return
+        self._hosts = remember_host(text)
+        self.host_box["values"] = self._host_values()
+
     def login(self) -> tuple[str, str, str]:
+        self._save_host()
         return self.host_var.get().strip(), self.user_var.get().strip() or DEFAULT_USER, self.password_var.get()
 
     def set_status(self, message: str) -> None:

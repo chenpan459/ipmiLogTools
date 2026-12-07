@@ -58,6 +58,60 @@ def run_dir() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
+_HOSTS_FILE = "device_hosts.json"
+_HOST_LIMIT = 20
+_IPV4 = re.compile(r"^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$")
+
+
+def host_list_path() -> Path:
+    return run_dir() / _HOSTS_FILE
+
+
+def valid_ipv4(host: str) -> str:
+    text = host.strip()
+    matched = _IPV4.fullmatch(text)
+    if not matched or any(int(part) > 255 for part in matched.groups()):
+        raise ValueError("IP 地址不正确")
+    return text
+
+
+def load_hosts() -> list[str]:
+    try:
+        data = json.loads(host_list_path().read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    if not isinstance(data, list):
+        return []
+    hosts: list[str] = []
+    for item in data:
+        if not isinstance(item, str):
+            continue
+        try:
+            host = valid_ipv4(item)
+        except ValueError:
+            continue
+        if host not in hosts:
+            hosts.append(host)
+        if len(hosts) >= _HOST_LIMIT:
+            break
+    return hosts
+
+
+def remember_host(host: str) -> list[str]:
+    """把用过的设备 IP 记到最前面，下次打开可以直接选。"""
+    try:
+        host = valid_ipv4(host)
+    except ValueError:
+        return load_hosts()
+    hosts = [host] + [item for item in load_hosts() if item != host]
+    hosts = hosts[:_HOST_LIMIT]
+    try:
+        host_list_path().write_text(json.dumps(hosts, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    except OSError:
+        return hosts
+    return hosts
+
+
 def normalize_host(host: str) -> str:
     text = host.strip()
     if not text or any(char in text for char in "\\/\0"):
