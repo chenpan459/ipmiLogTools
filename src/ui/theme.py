@@ -43,6 +43,7 @@ PILLS = [
     ("fru_read", "FRU读取"),
     ("as", "主备"),
     ("link", "链路"),
+    ("ip_push", "IP下发"),
     ("process", "进程"),
     ("psu", "电源模块"),
     ("threshold", "阈值"),

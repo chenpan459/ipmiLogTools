@@ -38,6 +38,7 @@ CAT_LABEL = {
     "present": "在位",
     "as": "主备",
     "link": "DMS链路",
+    "ip_push": "IP下发",
     "process": "进程",
     "psu": "电源模块",
     "threshold": "告警阈值",
@@ -45,7 +46,7 @@ CAT_LABEL = {
     "issue": "异常",
 }
 
-KEY_CATS = ("power", "led", "emu", "fru", "as", "link", "process", "psu", "threshold")
+KEY_CATS = ("power", "led", "emu", "fru", "as", "link", "ip_push", "process", "psu", "threshold")
 STATE_CATS = ("power_state", "present")
 PERIODIC = {
     "sw_bandwidth_update": "带宽更新",
@@ -107,6 +108,8 @@ CHASSIS_DMS_MAP = {
     "6U4": ((1, 1), (2, 3), (3, 5), (4, 7)),
 }
 RX_LED_REPLY = re.compile(r"slot#(\d+)\s+\(S(\d+)\)\s+set fru led state reply\s+(\w+)")
+RX_DMS_EP = re.compile(r"slot#(\d+)\s+\(S(\d+)\)\s+notify bmc dms\s+(\S+)")
+RX_DMS_EP_REPLY = re.compile(r"slot#(\d+)\s+\(S(\d+)\)\s+set dms endpoint reply\s+(\w+)")
 RX_EMU_REPLY = re.compile(r"slot#(\d+)\s+\(S(\d+)\)\s+encoding card ctrl reply\s+(\w+)")
 SIG_HEX = re.compile(r"0x[0-9a-fA-F]+")
 SIG_NUM = re.compile(r"\d+")
@@ -538,6 +541,25 @@ def classify(func: str, level: str, msg: str) -> list[dict]:
 
     if func == "chmc_register" and "trigger ws register" in msg:
         return [_op("link", "向 DMS 发起注册", "DMS", "已注册", "reg")]
+
+    if func == "bmc_dms_ep_send":
+        m = RX_DMS_EP.search(msg)
+        if not m:
+            return [_raw("ip_push", msg, "", "已下发")]
+        slot, _code, url = m.groups()
+        endpoint = url[6:] if url.startswith("wss://") else url
+        target = f"FRU槽位 {slot}"
+        return [_op("ip_push", f"{target} 下发 DMS {endpoint}", target, "已下发", "dms_ep")]
+
+    if func == "handle_set_dms_ep_reply":
+        m = RX_DMS_EP_REPLY.search(msg)
+        if not m:
+            return [_raw("ip_push", msg, "", "已应答")]
+        slot, _code, how = m.groups()
+        target = f"FRU槽位 {slot}"
+        if how == "ok":
+            return [_op("ip_push", f"{target} DMS 地址设置已应答", target, "已应答", "dms_ep_reply")]
+        return [_op("ip_push", f"{target} DMS 地址设置{how}", target, how, "dms_ep_fail")]
 
     if func == "boards_init" and "finished" in msg:
         return [_op("process", "板卡初始化完成", "chmc", "就绪", "boards")]

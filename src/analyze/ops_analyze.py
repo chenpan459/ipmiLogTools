@@ -754,6 +754,8 @@ def _brief(analysis: Analysis, first_error: dict | None) -> list[str]:
         link_bits.append(f"在位变化 {c['present']:,} 次")
     if link_bits:
         lines.append("，".join(link_bits) + "。")
+    if s.get("dms_ep"):
+        lines.append(f"IP下发：向刀片下发 DMS 地址 {s['dms_ep']:,} 次。")
     if not analysis.events and not analysis.issues:
         lines.append("没有电源控制、定位灯、编码卡、告警、主备切换或异常。")
     if analysis.periodic:
@@ -903,6 +905,8 @@ def self_test() -> None:
         ("dm_egress_batch", "I", "dm alert: stopped, 31 items", "停止告警（31 条）"),
         ("dm_egress_batch", "I", "dm audit: stopped, 2 items", "停止审计（2 条）"),
         ("dm_egress_batch", "I", "dm audit: full trigger, 1 items", None),
+        ("bmc_dms_ep_send", "I", "slot#1 (S255) notify bmc dms wss://172.21.67.200:443", "下发 DMS 172.21.67.200:443"),
+        ("handle_set_dms_ep_reply", "D", "slot#1 (S255) set dms endpoint reply ok", "DMS 地址设置已应答"),
         ("wsc_rsp_cb", "I", "CLIENT_ESTABLISHED", "已连接"),
         ("as_state_change", "I", "as -> STANDBY, cause: dms lost, restart chmc process", "备用"),
         ("handle_as_switch", "I", "recv AS_SWITCH rsp, agree to: 0", None),
