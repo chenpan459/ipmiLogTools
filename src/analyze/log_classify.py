@@ -39,6 +39,7 @@ CAT_LABEL = {
     "as": "主备",
     "link": "DMS链路",
     "ip_push": "IP下发",
+    "td_mac": "下发T/D MAC",
     "process": "进程",
     "psu": "电源模块",
     "threshold": "告警阈值",
@@ -46,7 +47,7 @@ CAT_LABEL = {
     "issue": "异常",
 }
 
-KEY_CATS = ("power", "led", "emu", "fru", "as", "link", "ip_push", "process", "psu", "threshold")
+KEY_CATS = ("power", "led", "emu", "fru", "as", "link", "ip_push", "td_mac", "process", "psu", "threshold")
 STATE_CATS = ("power_state", "present")
 PERIODIC = {
     "sw_bandwidth_update": "带宽更新",
@@ -108,6 +109,10 @@ CHASSIS_DMS_MAP = {
     "6U4": ((1, 1), (2, 3), (3, 5), (4, 7)),
 }
 RX_LED_REPLY = re.compile(r"slot#(\d+)\s+\(S(\d+)\)\s+set fru led state reply\s+(\w+)")
+RX_TD_MAC = re.compile(
+    r"sent slot=(\d+)\s+mac1=([0-9a-fA-F:]+)\s+mac2=([0-9a-fA-F:]+)"
+)
+RX_TD_ACK = re.compile(r"(SW-[TD])\s+(\w+)")
 RX_DMS_EP = re.compile(r"slot#(\d+)\s+\(S(\d+)\)\s+notify bmc dms\s+(\S+)")
 RX_DMS_EP_REPLY = re.compile(r"slot#(\d+)\s+\(S(\d+)\)\s+set dms endpoint reply\s+(\w+)")
 RX_EMU_REPLY = re.compile(r"slot#(\d+)\s+\(S(\d+)\)\s+encoding card ctrl reply\s+(\w+)")
@@ -541,6 +546,36 @@ def classify(func: str, level: str, msg: str) -> list[dict]:
 
     if func == "chmc_register" and "trigger ws register" in msg:
         return [_op("link", "向 DMS 发起注册", "DMS", "已注册", "reg")]
+
+    if func == "sw_slot_notify_on_fru_ready":
+        return [_op("td_mac", "机框 FRU 就绪，通知交换板下发槽位和 MAC", "交换T/D", "已通知", "td_mac_ready")]
+
+    if func == "sw_switch_send_slot_once":
+        m = RX_TD_MAC.search(msg)
+        if not m:
+            return [_raw("td_mac", msg, "交换T/D", "已下发")]
+        slot, mac1, mac2 = m.groups()
+        target = f"槽位 {slot}"
+        return [_op(
+            "td_mac",
+            f"{target} 下发 MAC1 {mac1}、MAC2 {mac2}",
+            target,
+            "已下发",
+            "td_mac_send",
+        )]
+
+    if func == "sw_switch_slot_poll_start":
+        return [_op("td_mac", "等待交换T/D确认槽位和 MAC", "交换T/D", "等待中", "td_mac_wait")]
+
+    if func == "sw_switch_slot_on_rsp":
+        m = RX_TD_ACK.search(msg)
+        if not m:
+            return [_raw("td_mac", msg, "交换T/D", "")]
+        board, how = m.groups()
+        name = "交换T板" if board == "SW-T" else "交换D板"
+        if how == "acked":
+            return [_op("td_mac", f"{name}已确认 MAC 下发", name, "成功", "td_mac_t" if board == "SW-T" else "td_mac_d")]
+        return [_op("td_mac", f"{name}未确认 MAC 下发（{how}）", name, "失败", "td_mac_fail")]
 
     if func == "bmc_dms_ep_send":
         m = RX_DMS_EP.search(msg)

@@ -44,6 +44,7 @@ PILLS = [
     ("as", "主备"),
     ("link", "链路"),
     ("ip_push", "IP下发"),
+    ("td_mac", "下发T/D MAC"),
     ("process", "进程"),
     ("psu", "电源模块"),
     ("threshold", "阈值"),

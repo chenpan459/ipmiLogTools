@@ -756,6 +756,17 @@ def _brief(analysis: Analysis, first_error: dict | None) -> list[str]:
         lines.append("，".join(link_bits) + "。")
     if s.get("dms_ep"):
         lines.append(f"IP下发：向刀片下发 DMS 地址 {s['dms_ep']:,} 次。")
+    mac_bits = []
+    if s.get("td_mac_send"):
+        mac_bits.append(f"下发 {s['td_mac_send']:,} 次")
+    if s.get("td_mac_t"):
+        mac_bits.append(f"交换T板确认 {s['td_mac_t']:,} 次")
+    if s.get("td_mac_d"):
+        mac_bits.append(f"交换D板确认 {s['td_mac_d']:,} 次")
+    if s.get("td_mac_fail"):
+        mac_bits.append(f"未确认 {s['td_mac_fail']:,} 次")
+    if mac_bits:
+        lines.append("下发T/D MAC：" + "，".join(mac_bits) + "。")
     if not analysis.events and not analysis.issues:
         lines.append("没有电源控制、定位灯、编码卡、告警、主备切换或异常。")
     if analysis.periodic:
@@ -907,6 +918,10 @@ def self_test() -> None:
         ("dm_egress_batch", "I", "dm audit: full trigger, 1 items", None),
         ("bmc_dms_ep_send", "I", "slot#1 (S255) notify bmc dms wss://172.21.67.200:443", "下发 DMS 172.21.67.200:443"),
         ("handle_set_dms_ep_reply", "D", "slot#1 (S255) set dms endpoint reply ok", "DMS 地址设置已应答"),
+        ("sw_slot_notify_on_fru_ready", "I", "switch slot: chassis FRU ready, notify switches (slot + MAC)", "机框 FRU 就绪"),
+        ("sw_switch_send_slot_once", "I", "switch slot: sent slot=1 mac1=ba:b9:11:18:b8:01 mac2=26:14:11:18:e4:01", "MAC1 ba:b9:11:18:b8:01、MAC2 26:14:11:18:e4:01"),
+        ("sw_switch_slot_on_rsp", "I", "switch slot: SW-T acked, stop slot notify", "交换T板已确认"),
+        ("sw_switch_slot_on_rsp", "I", "switch slot: SW-D acked, stop slot notify", "交换D板已确认"),
         ("wsc_rsp_cb", "I", "CLIENT_ESTABLISHED", "已连接"),
         ("as_state_change", "I", "as -> STANDBY, cause: dms lost, restart chmc process", "备用"),
         ("handle_as_switch", "I", "recv AS_SWITCH rsp, agree to: 0", None),
