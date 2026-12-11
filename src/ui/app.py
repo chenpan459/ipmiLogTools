@@ -1,4 +1,4 @@
-"""主窗口：标题、设备栏，以及四个分页。"""
+"""主窗口：标题、设备栏，以及各分页。"""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import sys
 import threading
 import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import messagebox, ttk
 
 from device.fetch import (
     DEFAULT_HOST,
@@ -28,6 +28,7 @@ from ui.blade_page import BladePage
 from ui.chassis_page import ChassisPage
 from ui.dms_page import DmsPage
 from ui.ssh_page import SshPage
+from ui.upgrade_page import UpgradePage
 from ui.jobs import Analyzer
 from ui.kit import UiKit
 from ui.log_page import LogPage
@@ -187,15 +188,6 @@ class DesktopApp:
             device, textvariable=self.link_var, bg=LINK_BG, fg=GREEN, anchor="w", padx=16, pady=6,
             font=(self.ui_font[0], self.ui_font[1], "bold"),
         )
-        tk.Frame(controls, bg=LINE, width=1).pack(side="left", fill="y", padx=10, pady=2)
-        tk.Label(controls, text="升级包", bg=PANEL, fg=MUTED).pack(side="left")
-        self.image_var = tk.StringVar()
-        self.kit.entry(controls, self.image_var, 28).pack(side="left", padx=(6, 6), ipady=4)
-        self.pick_image_btn = self.kit.button(controls, "选择", self.pick_image, "box", "amber")
-        self.push_btn = self.kit.button(controls, "推送", self.push_device_image, "upload", "amber")
-        self.upgrade_btn = self.kit.button(controls, "升级", self.upgrade_device, "upgrade", "amber")
-        for button in (self.pick_image_btn, self.push_btn, self.upgrade_btn):
-            button.pack(side="left", padx=(0, 6))
         tk.Frame(device, bg=LINE, height=1).pack(fill="x", side="bottom")
 
         notebook = ttk.Notebook(self.root)
@@ -204,6 +196,7 @@ class DesktopApp:
         self.blade_page = BladePage(self, notebook)
         self.chassis_page = ChassisPage(self, notebook)
         self.dms_page = DmsPage(self, notebook)
+        self.upgrade_page = UpgradePage(self, notebook)
         self.ssh_page = SshPage(self, notebook)
 
     def accept_dropped(self, paths: list[str]) -> None:
@@ -255,7 +248,8 @@ class DesktopApp:
     def _set_device_busy(self, busy: bool) -> None:
         state = "disabled" if busy else "normal"
         buttons = (
-            self.connect_btn, self.fetch_btn, self.pick_image_btn, self.push_btn, self.upgrade_btn,
+            self.connect_btn, self.fetch_btn,
+            *self.upgrade_page.action_buttons(),
             *self.dms_page.action_buttons(),
             *self.blade_page.action_buttons(),
             *self.chassis_page.action_buttons(),
@@ -288,43 +282,10 @@ class DesktopApp:
             return
         self.start_device("fetch", host, user, password, f"正在连接 {host}，准备获取日志…")
 
-    def pick_image(self) -> None:
-        chosen = filedialog.askopenfilename(
-            title="选择升级包",
-            initialdir=self.log_page.initial_dir(),
-            filetypes=[("升级包", "*.img"), ("全部文件", "*.*")],
-        )
-        if chosen:
-            self.image_var.set(chosen)
-
-    def push_device_image(self) -> None:
-        host, user, password = self.login()
-        if not host:
-            messagebox.showwarning("推送", "请填写设备 IP")
-            return
-        if not self.image_var.get().strip():
-            messagebox.showwarning("推送", "请选择升级包")
-            return
-        name = Path(self.image_var.get().strip()).name
-        self.start_device("push", host, user, password, f"正在把 {name} 推送到 /root …", self.image_var.get().strip())
-
-    def upgrade_device(self) -> None:
-        host, user, password = self.login()
-        image = self.image_var.get().strip()
-        if not host:
-            messagebox.showwarning("升级", "请填写设备 IP")
-            return
-        if not image:
-            messagebox.showwarning("升级", "请选择升级包")
-            return
-        name = Path(image).name
-        if not messagebox.askyesno("升级", f"将在 {host} 上用 /root/{name} 执行 updateEngine 并重启。继续？"):
-            return
-        self.start_device("upgrade", host, user, password, f"正在下发升级 {name} …", image)
-
     def start_device(
         self, kind: str, host: str, user: str, password: str, message: str,
         image: str = "", dms: tuple[str, str] = ("", ""), command: str = "",
+        hosts: tuple[str, ...] = (),
     ) -> None:
         with self._device_lock:
             if self._device_state == "running":
@@ -343,12 +304,33 @@ class DesktopApp:
         if kind == "dms_read":
             self.dms_page.show_pending("正在读取 DMS 配置…")
         threading.Thread(
-            target=self._device_worker, args=(kind, host, user, password, image, dms, command), daemon=True,
+            target=self._device_worker, args=(kind, host, user, password, image, dms, command, hosts), daemon=True,
         ).start()
         self.root.after(200, self._poll_device)
 
+    def _upgrade_many(self, hosts: tuple[str, ...], user: str, password: str, image: str, progress) -> str:
+        lines: list[str] = []
+        failed = False
+        total = len(hosts)
+        for index, host in enumerate(hosts, 1):
+            remember_host(host)
+            try:
+                progress(f"正在把升级包推送到 {host}（{index}/{total}）…")
+                remote = push_image(host, user, password, image, progress)
+                progress(f"正在让 {host} 开始升级（{index}/{total}）…")
+                start_upgrade(host, user, password, image)
+                lines.append(f"{host} 已推送到 {remote}，并开始升级")
+            except Exception as exc:  # noqa: BLE001 - one device must not stop the rest
+                failed = True
+                lines.append(f"{host} 失败：{exc}")
+        text = "\n".join(lines)
+        if failed:
+            raise RuntimeError(text)
+        return text
+
     def _device_worker(
         self, kind: str, host: str, user: str, password: str, image: str, dms: tuple[str, str], command: str,
+        hosts: tuple[str, ...] = (),
     ) -> None:
         try:
             def progress(text: str) -> None:
@@ -369,6 +351,11 @@ class DesktopApp:
             elif kind == "push":
                 remote = push_image(host, user, password, image, progress)
                 text = f"已推送到 {remote}"
+            elif kind == "upgrade_many":
+                text = self._upgrade_many(hosts, user, password, image, progress)
+            elif kind == "upgrade":
+                command = start_upgrade(host, user, password, image)
+                text = f"已下发升级：{command}"
             elif kind == "dms_read":
                 dms_ip, dms_port = read_dms_endpoint(host, user, password)
                 text = f"DMS {dms_ip} {dms_port}"
@@ -378,8 +365,7 @@ class DesktopApp:
             elif kind in {"fru_blade_read", "fru_blade_write", "fru_chassis_read", "fru_chassis_write"}:
                 text = run_fru_command(host, user, password, command)
             else:
-                command = start_upgrade(host, user, password, image)
-                text = f"已下发升级：{command}"
+                raise RuntimeError(f"未知操作 {kind}")
             with self._device_lock:
                 self._device_state = "ready"
                 self._device_message = text
@@ -393,13 +379,15 @@ class DesktopApp:
                 "connect": "连接失败",
                 "fetch": "获取日志失败",
                 "push": "推送失败",
+                "upgrade": "升级失败",
+                "upgrade_many": "升级失败",
                 "dms_read": "读取 DMS 失败",
                 "dms_write": "下发 DMS 失败",
                 "fru_blade_read": "读取刀片 FRU 失败",
                 "fru_blade_write": "写入刀片 FRU 失败",
                 "fru_chassis_read": "读取机框 FRU 失败",
                 "fru_chassis_write": "写入机框 FRU 失败",
-            }.get(kind, "升级失败")
+            }.get(kind, "设备操作失败")
             with self._device_lock:
                 self._device_state = "error"
                 self._device_error = str(exc)
@@ -416,6 +404,8 @@ class DesktopApp:
             dms_port = self._device_dms_port
         if state == "running":
             self.set_status(message)
+            if self._device_kind == "upgrade_many":
+                self.upgrade_page.show_status(message)
             self.root.after(200, self._poll_device)
             return
         self._set_device_busy(False)
@@ -426,6 +416,8 @@ class DesktopApp:
                 self.blade_page.show_output(error or message)
             elif self._device_kind in {"dms_read", "dms_write"}:
                 self.dms_page.show_error(error or message)
+            elif self._device_kind == "upgrade_many":
+                self.upgrade_page.show_output(error or message, ok=False)
             self.set_status(error or message)
             messagebox.showerror("设备", error or message)
             with self._device_lock:
@@ -459,6 +451,10 @@ class DesktopApp:
             elif kind == "dms_write":
                 self.set_status(message)
                 messagebox.showinfo("下发 DMS", message)
+            elif kind == "upgrade_many":
+                self.upgrade_page.show_output(message, ok=True)
+                self.set_status("升级已下发")
+                messagebox.showinfo("一起升级", message)
             else:
                 self.set_status(message)
             if dest:

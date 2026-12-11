@@ -59,6 +59,7 @@ def run_dir() -> Path:
 
 
 _HOSTS_FILE = "device_hosts.json"
+_UPGRADE_FILE = "upgrade_devices.json"
 _HOST_LIMIT = 20
 _IPV4 = re.compile(r"^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$")
 
@@ -110,6 +111,43 @@ def remember_host(host: str) -> list[str]:
     except OSError:
         return hosts
     return hosts
+
+
+def load_upgrade_devices() -> list[str]:
+    path = run_dir() / _UPGRADE_FILE
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    if not isinstance(data, list):
+        return []
+    hosts: list[str] = []
+    for item in data:
+        if not isinstance(item, str):
+            continue
+        try:
+            host = valid_ipv4(item)
+        except ValueError:
+            continue
+        if host not in hosts:
+            hosts.append(host)
+    return hosts
+
+
+def save_upgrade_devices(hosts: list[str]) -> None:
+    kept: list[str] = []
+    for item in hosts:
+        try:
+            host = valid_ipv4(item)
+        except ValueError:
+            continue
+        if host not in kept:
+            kept.append(host)
+    path = run_dir() / _UPGRADE_FILE
+    try:
+        path.write_text(json.dumps(kept, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    except OSError:
+        return
 
 
 def normalize_host(host: str) -> str:

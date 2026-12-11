@@ -75,6 +75,7 @@ a = Analysis(
         "ui.blade_page",
         "ui.chassis_page",
         "ui.dms_page",
+        "ui.upgrade_page",
         "ui.ssh_page",
         "paramiko",
         "paramiko.transport",

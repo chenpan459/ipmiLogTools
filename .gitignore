@@ -3,6 +3,7 @@ AnalyzedLog/
 /[0-9]*.[0-9]*.[0-9]*.[0-9]*/
 cache/
 device_hosts.json
+upgrade_devices.json
 *.sqlite
 
 __pycache__/
