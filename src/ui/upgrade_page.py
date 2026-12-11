@@ -12,6 +12,7 @@ from device.fetch import (
     load_hosts,
     load_upgrade_devices,
     package_name,
+    package_version,
     save_upgrade_devices,
     valid_ipv4,
 )
@@ -26,6 +27,7 @@ class UpgradePage:
         self.frame.columnconfigure(0, weight=1)
         self.frame.rowconfigure(1, weight=1)
         self.image_var = tk.StringVar()
+        self.version_var = tk.StringVar()
         self.host_var = tk.StringVar()
         self.status_var = tk.StringVar(value="添加设备并选择升级包，然后一起升级。")
         self._build()
@@ -38,10 +40,17 @@ class UpgradePage:
         self.status_var.set(message)
         self.status.configure(fg=color)
 
-    def show_output(self, text: str, *, ok: bool) -> None:
+    def show_progress(self, text: str) -> None:
+        current = self.output.get("1.0", "end-1c")
+        if current == text:
+            return
         self.output.delete("1.0", "end")
         self.output.insert("1.0", text)
-        self.show_status("升级已下发" if ok else "有设备升级失败", GREEN if ok else RED)
+        self.output.see("end")
+
+    def show_output(self, text: str, *, ok: bool) -> None:
+        self.show_progress(text)
+        self.show_status("升级成功" if ok else "有设备升级失败", GREEN if ok else RED)
 
     def _build(self) -> None:
         outer, card = self.app.kit.card(self.frame, AMBER)
@@ -49,7 +58,8 @@ class UpgradePage:
         self.app.kit.heading(card, "批量升级", "upgrade", AMBER)
         self.app.kit.caption(
             card,
-            "使用顶部的用户和密码。同一个升级包会先推到每台设备的 /root，再执行 updateEngine 并重启。",
+            "使用顶部的用户和密码。升级前记录每台设备的 DMS 地址，推送升级包并执行 updateEngine。"
+            "设备重启后读取机框版本，与下面的版本号一致才算升级成功，再把 DMS 地址写回并执行 systemctl restart chmc。",
         )
         self.status = tk.Label(card, textvariable=self.status_var, bg=PANEL, fg=MUTED, anchor="w")
         self.status.pack(anchor="w", pady=(8, 0))
@@ -60,6 +70,11 @@ class UpgradePage:
         self.app.kit.entry(package, self.image_var, 42).pack(side="left", padx=(6, 6), ipady=4)
         self.pick_btn = self.app.kit.button(package, "选择", self.pick_image, "box", "amber")
         self.pick_btn.pack(side="left")
+        version = tk.Frame(card, bg=PANEL)
+        version.pack(fill="x", pady=(8, 0))
+        tk.Label(version, text="版本号", bg=PANEL, fg=MUTED).pack(side="left")
+        self.app.kit.entry(version, self.version_var, 18).pack(side="left", padx=(6, 6), ipady=4)
+        tk.Label(version, text="只对比后三段，2.1.2.18 与 1.2.18 一致", bg=PANEL, fg=MUTED).pack(side="left")
 
         devices = tk.Frame(card, bg=PANEL)
         devices.pack(fill="x", pady=(12, 0))
@@ -112,7 +127,16 @@ class UpgradePage:
             filetypes=[("升级包", "*.img"), ("全部文件", "*.*")],
         )
         if chosen:
-            self.image_var.set(chosen)
+            self._apply_image(chosen)
+
+    def _apply_image(self, chosen: str) -> None:
+        self.image_var.set(chosen)
+        try:
+            self.version_var.set(package_version(chosen))
+            self.show_status(f"升级版本号 {self.version_var.get()}", GREEN)
+        except ValueError:
+            self.version_var.set("")
+            self.show_status("文件名里没有版本号，请填写升级版本号", AMBER)
 
     def add_device(self) -> None:
         try:
@@ -152,6 +176,14 @@ class UpgradePage:
         except ValueError as exc:
             messagebox.showwarning("一起升级", str(exc))
             return
+        expected = self.version_var.get().strip()
+        if not expected:
+            try:
+                expected = package_version(image)
+            except ValueError as exc:
+                messagebox.showwarning("一起升级", str(exc))
+                return
+            self.version_var.set(expected)
         if not hosts:
             messagebox.showwarning("一起升级", "请添加至少一台设备")
             return
@@ -160,7 +192,9 @@ class UpgradePage:
         listed = "\n".join(hosts)
         if not messagebox.askyesno(
             "一起升级",
-            f"将把 {name} 推送到以下 {len(hosts)} 台设备的 /root，然后执行 updateEngine 并重启：\n{listed}\n继续？",
+            f"将把 {name}（版本 {expected}）推送到以下 {len(hosts)} 台设备。\n"
+            "升级前记录每台的 DMS 地址。设备重启后，版本号与升级包一致才写回 DMS，并执行 systemctl restart chmc。\n"
+            f"{listed}\n继续？",
         ):
             return
         save_upgrade_devices(hosts)
@@ -169,5 +203,5 @@ class UpgradePage:
         self.app.start_device(
             "upgrade_many", hosts[0], user, password,
             f"正在升级 {hosts[0]}（1/{len(hosts)}）…",
-            image, hosts=tuple(hosts),
+            image, hosts=tuple(hosts), version=expected,
         )

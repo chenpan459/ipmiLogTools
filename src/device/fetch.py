@@ -9,6 +9,7 @@ import shlex
 import stat
 import sys
 import threading
+import time
 from pathlib import Path
 
 REMOTE_LOG_DIR = "/var/log/ipmi"
@@ -20,6 +21,9 @@ DEFAULT_USER = "root"
 DEFAULT_PASSWORD = "bangyan"
 _BY_VERSION = re.compile(r"^BY_VERSION=(\"(?P<quoted>[^\"]*)\"|(?P<plain>[^\s#]+))", re.M)
 _PACKAGE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_PACKAGE_VERSION = re.compile(r"v(\d+(?:\.\d+)+)", re.I)
+_UPGRADE_WAIT = 15 * 60
+_UPGRADE_POLL = 5
 _WSS = re.compile(r"wss=(?P<ip>\d{1,3}(?:\.\d{1,3}){3})(?P<gap>\s+)(?P<port>\d{1,5})")
 _FRU_TOKEN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,79}$")
 _MAC = re.compile(r"^[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5}$")
@@ -548,6 +552,52 @@ def package_name(path: str | Path) -> str:
     if not _PACKAGE_NAME.match(name) or ".." in name:
         raise ValueError("升级包文件名只能包含字母、数字、点、下划线和中横线")
     return name
+
+
+def package_version(path: str | Path) -> str:
+    """从升级包文件名取出版本号，例如 mpu-os-v2.1.2.15.img → 2.1.2.15。"""
+    name = package_name(path)
+    stem = name[:-4] if name.lower().endswith(".img") else name
+    found = _PACKAGE_VERSION.findall(stem)
+    if not found:
+        raise ValueError("升级包文件名里没有版本号，例如 mpu-os-v2.1.2.15.img")
+    return found[-1]
+
+
+def versions_match(left: str, right: str) -> bool:
+    """只比较版本号的最后三段，2.1.2.18 与 1.2.18 视为一致。"""
+    def tail(value: str) -> tuple[str, ...]:
+        text = value.strip()
+        if text[:1].lower() == "v":
+            text = text[1:]
+        parts = [part for part in text.split(".") if part]
+        return tuple(parts[-3:])
+
+    left_tail = tail(left)
+    return len(left_tail) == 3 and left_tail == tail(right)
+
+
+def read_version_after_reboot(
+    host: str, user: str, password: str, progress, previous: str = "", *, timeout: int = _UPGRADE_WAIT,
+) -> str:
+    """升级命令会重启设备。等到连接中断再恢复后，返回新的 BY_VERSION。"""
+    host = normalize_host(host)
+    deadline = time.monotonic() + timeout
+    saw_down = False
+    while time.monotonic() < deadline:
+        try:
+            version = read_chassis_version(host, user, password)
+        except Exception:
+            saw_down = True
+            progress(f"等待 {host} 重启…")
+            time.sleep(_UPGRADE_POLL)
+            continue
+        changed = bool(previous) and not versions_match(version, previous)
+        if saw_down or changed:
+            return version
+        progress(f"等待 {host} 开始重启…")
+        time.sleep(_UPGRADE_POLL)
+    raise TimeoutError(f"{host} 在 {timeout // 60} 分钟内没有完成重启")
 
 
 def remote_image_path(path: str | Path) -> str:

@@ -17,10 +17,12 @@ from device.fetch import (
     push_image,
     read_chassis_version,
     read_dms_endpoint,
+    read_version_after_reboot,
     remember_host,
     run_fru_command,
     start_upgrade,
     valid_ipv4,
+    versions_match,
     write_dms_endpoint,
 )
 from winutil.win_shell import install_windows_drop
@@ -49,6 +51,7 @@ class DesktopApp:
         self._device_host = ""
         self._device_dms_ip = ""
         self._device_dms_port = ""
+        self._device_report = ""
         self._linked_host = ""
         self.ui_font = ("Microsoft YaHei UI", 10) if sys.platform == "win32" else ("TkDefaultFont", 10)
         self.mono = ("Consolas", 10) if sys.platform == "win32" else ("TkFixedFont", 10)
@@ -285,7 +288,7 @@ class DesktopApp:
     def start_device(
         self, kind: str, host: str, user: str, password: str, message: str,
         image: str = "", dms: tuple[str, str] = ("", ""), command: str = "",
-        hosts: tuple[str, ...] = (),
+        hosts: tuple[str, ...] = (), version: str = "",
     ) -> None:
         with self._device_lock:
             if self._device_state == "running":
@@ -299,30 +302,67 @@ class DesktopApp:
             self._device_host = host
             self._device_dms_ip = ""
             self._device_dms_port = ""
+            self._device_report = ""
         self._set_device_busy(True)
         self.set_status(message)
         if kind == "dms_read":
             self.dms_page.show_pending("正在读取 DMS 配置…")
         threading.Thread(
-            target=self._device_worker, args=(kind, host, user, password, image, dms, command, hosts), daemon=True,
+            target=self._device_worker,
+            args=(kind, host, user, password, image, dms, command, hosts, version),
+            daemon=True,
         ).start()
         self.root.after(200, self._poll_device)
 
-    def _upgrade_many(self, hosts: tuple[str, ...], user: str, password: str, image: str, progress) -> str:
+    def _upgrade_many(
+        self, hosts: tuple[str, ...], user: str, password: str, image: str, progress, expected: str,
+    ) -> str:
         lines: list[str] = []
         failed = False
         total = len(hosts)
+
+        def publish(current: str) -> None:
+            report = "\n".join(lines + ([current] if current else []))
+            progress(current or (lines[-1] if lines else ""), report)
+
         for index, host in enumerate(hosts, 1):
             remember_host(host)
+            prefix = f"{host}（{index}/{total}）"
             try:
-                progress(f"正在把升级包推送到 {host}（{index}/{total}）…")
-                remote = push_image(host, user, password, image, progress)
-                progress(f"正在让 {host} 开始升级（{index}/{total}）…")
+                publish(f"{prefix} 正在记录 DMS 地址…")
+                dms_ip, dms_port = read_dms_endpoint(host, user, password)
+                previous = ""
+                try:
+                    previous = read_chassis_version(host, user, password)
+                except Exception:
+                    previous = ""
+                publish(f"{prefix} 已记录 DMS {dms_ip} {dms_port}，正在推送升级包…")
+                remote = push_image(
+                    host, user, password, image,
+                    lambda text, prefix=prefix: publish(f"{prefix} {text}"),
+                )
+                publish(f"{prefix} 已推送到 {remote}，正在升级并等待重启…")
                 start_upgrade(host, user, password, image)
-                lines.append(f"{host} 已推送到 {remote}，并开始升级")
+                version = read_version_after_reboot(
+                    host, user, password, lambda text: publish(f"{prefix} {text}"), previous,
+                )
+                if not versions_match(version, expected):
+                    raise RuntimeError(f"升级后版本 {version}，与升级包版本 {expected} 不一致")
+                publish(f"{prefix} 版本 {version} 与升级包一致，正在写回 DMS {dms_ip} {dms_port}…")
+                try:
+                    write_dms_endpoint(host, user, password, dms_ip, dms_port)
+                except Exception as exc:
+                    raise RuntimeError(
+                        f"版本 {version} 已与升级包一致，写回 DMS {dms_ip} {dms_port} 失败：{exc}"
+                    ) from exc
+                lines.append(
+                    f"{host} 升级成功，版本 {version}，已写回 DMS {dms_ip} {dms_port}，并执行 systemctl restart chmc"
+                )
+                publish("")
             except Exception as exc:  # noqa: BLE001 - one device must not stop the rest
                 failed = True
                 lines.append(f"{host} 失败：{exc}")
+                publish("")
         text = "\n".join(lines)
         if failed:
             raise RuntimeError(text)
@@ -330,12 +370,14 @@ class DesktopApp:
 
     def _device_worker(
         self, kind: str, host: str, user: str, password: str, image: str, dms: tuple[str, str], command: str,
-        hosts: tuple[str, ...] = (),
+        hosts: tuple[str, ...] = (), expected: str = "",
     ) -> None:
         try:
-            def progress(text: str) -> None:
+            def progress(text: str, report: str | None = None) -> None:
                 with self._device_lock:
                     self._device_message = text
+                    if report is not None:
+                        self._device_report = report
 
             dest = ""
             version = ""
@@ -352,7 +394,7 @@ class DesktopApp:
                 remote = push_image(host, user, password, image, progress)
                 text = f"已推送到 {remote}"
             elif kind == "upgrade_many":
-                text = self._upgrade_many(hosts, user, password, image, progress)
+                text = self._upgrade_many(hosts, user, password, image, progress, expected)
             elif kind == "upgrade":
                 command = start_upgrade(host, user, password, image)
                 text = f"已下发升级：{command}"
@@ -402,10 +444,13 @@ class DesktopApp:
             version = self._device_version
             dms_ip = self._device_dms_ip
             dms_port = self._device_dms_port
+            report = self._device_report
         if state == "running":
             self.set_status(message)
             if self._device_kind == "upgrade_many":
                 self.upgrade_page.show_status(message)
+                if report:
+                    self.upgrade_page.show_progress(report)
             self.root.after(200, self._poll_device)
             return
         self._set_device_busy(False)
@@ -453,7 +498,7 @@ class DesktopApp:
                 messagebox.showinfo("下发 DMS", message)
             elif kind == "upgrade_many":
                 self.upgrade_page.show_output(message, ok=True)
-                self.set_status("升级已下发")
+                self.set_status("升级成功")
                 messagebox.showinfo("一起升级", message)
             else:
                 self.set_status(message)
