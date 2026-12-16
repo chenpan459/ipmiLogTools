@@ -40,6 +40,7 @@ CAT_LABEL = {
     "link": "DMS链路",
     "ip_push": "IP下发",
     "td_mac": "下发T/D MAC",
+    "version": "版本上报",
     "process": "进程",
     "psu": "电源模块",
     "threshold": "告警阈值",
@@ -47,7 +48,7 @@ CAT_LABEL = {
     "issue": "异常",
 }
 
-KEY_CATS = ("power", "led", "emu", "fru", "as", "link", "ip_push", "td_mac", "process", "psu", "threshold")
+KEY_CATS = ("power", "led", "emu", "fru", "as", "link", "ip_push", "td_mac", "version", "process", "psu", "threshold")
 STATE_CATS = ("power_state", "present")
 PERIODIC = {
     "sw_bandwidth_update": "带宽更新",
@@ -613,6 +614,16 @@ def classify(func: str, level: str, msg: str) -> list[dict]:
             extra={"model": model},
         )]
 
+    if func == "ws_send" and "report_chassis_version" in msg:
+        return [_chassis_version_report(msg)]
+
+    if func == "handle_ws_rx_msg" and '"resmsg":"report_chassis_version"' in msg:
+        result = _json_str(msg, "result")
+        if result == "0":
+            return [_op("version", "DMS 确认机框版本", "机框", "已确认", "ver_ack")]
+        shown = result or "?"
+        return [_op("version", f"DMS 未确认机框版本（result {shown}）", "机框", "未确认", "ver_fail")]
+
     if func == "ws_send" and "report_brd_power_status" in msg:
         slot = _json_str(msg, "slot")
         state = _json_str(msg, "bc_power")
@@ -640,6 +651,32 @@ def classify(func: str, level: str, msg: str) -> list[dict]:
         return [_op("psu", f"PSU{idx} 驱动{verb}，触发重新初始化", f"PSU{idx}", verb, f"psu_{how}")]
 
     return []
+
+
+_VERSION_FIELDS = (
+    ("mpu_app", "MPU应用"),
+    ("mpu_sdk", "MPU SDK"),
+    ("switch_sdk_t", "交换T SDK"),
+    ("switch_app_t", "交换T应用"),
+    ("switch_swm_t", "交换T SWM"),
+    ("switch_sdk_d", "交换D SDK"),
+    ("switch_app_d", "交换D应用"),
+    ("switch_swm_d", "交换D SWM"),
+)
+
+
+def _chassis_version_report(msg: str) -> dict:
+    parts = []
+    dev = _json_str(msg, "dev_id")
+    if dev:
+        parts.append(f"设备 {dev}")
+    for key, label in _VERSION_FIELDS:
+        value = _json_str(msg, key)
+        if value:
+            parts.append(f"{label} {value}")
+    if not parts:
+        return _raw("version", msg, "机框", "已上报")
+    return _op("version", "向 DMS 上报机框版本：" + "，".join(parts), "机框", "已上报", "ver_report")
 
 
 def _json_str(msg: str, key: str) -> str:

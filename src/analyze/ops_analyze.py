@@ -767,6 +767,15 @@ def _brief(analysis: Analysis, first_error: dict | None) -> list[str]:
         mac_bits.append(f"未确认 {s['td_mac_fail']:,} 次")
     if mac_bits:
         lines.append("下发T/D MAC：" + "，".join(mac_bits) + "。")
+    if s.get("ver_report") or s.get("ver_ack") or s.get("ver_fail"):
+        ver_bits = []
+        if s.get("ver_report"):
+            ver_bits.append(f"上报 {s['ver_report']:,} 次")
+        if s.get("ver_ack"):
+            ver_bits.append(f"DMS 确认 {s['ver_ack']:,} 次")
+        if s.get("ver_fail"):
+            ver_bits.append(f"DMS 未确认 {s['ver_fail']:,} 次")
+        lines.append("版本上报：" + "，".join(ver_bits) + "。")
     if not analysis.events and not analysis.issues:
         lines.append("没有电源控制、定位灯、编码卡、告警、主备切换或异常。")
     if analysis.periodic:
@@ -922,6 +931,16 @@ def self_test() -> None:
         ("sw_switch_send_slot_once", "I", "switch slot: sent slot=1 mac1=ba:b9:11:18:b8:01 mac2=26:14:11:18:e4:01", "MAC1 ba:b9:11:18:b8:01、MAC2 26:14:11:18:e4:01"),
         ("sw_switch_slot_on_rsp", "I", "switch slot: SW-T acked, stop slot notify", "交换T板已确认"),
         ("sw_switch_slot_on_rsp", "I", "switch slot: SW-D acked, stop slot notify", "交换D板已确认"),
+        (
+            "ws_send", "D",
+            'json msg: {"reqmsg":"report_chassis_version","reqid":"90ba4cf21c52e2","reqdata":{"dev_id":"80d314c37119d429","mpu_app":"1.2.17","mpu_sdk":"1.2.17","switch_sdk_t":"0.0.0.11","switch_app_t":"0.0.0.33","switch_swm_t":"0.0.0.9","switch_sdk_d":"0.0.0.11","switch_app_d":"0.0.0.33","switch_swm_d":"0.0.0.9"}}',
+            "MPU应用 1.2.17",
+        ),
+        (
+            "handle_ws_rx_msg", "D",
+            'json msg: {"resid":"90ba4cf21c52e2","resmsg":"report_chassis_version","resdata":{"result":0}}',
+            "DMS 确认机框版本",
+        ),
         ("wsc_rsp_cb", "I", "CLIENT_ESTABLISHED", "已连接"),
         ("as_state_change", "I", "as -> STANDBY, cause: dms lost, restart chmc process", "备用"),
         ("handle_as_switch", "I", "recv AS_SWITCH rsp, agree to: 0", None),
