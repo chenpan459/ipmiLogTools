@@ -146,13 +146,21 @@ def collect_inputs(path: Path) -> tuple[str, str, list[Path]]:
 
 
 def _chrono_sort(edges: list[FileEdge]) -> list[FileEdge]:
-    months = [e.first[0] for e in edges if e.first]
+    """按每个文件结束时间从早到晚排。
+
+    轮转文件首尾相接。用开头时间会把「一月写到十二月」的最旧文件排到十二月之后，
+    因为跨年时 1 月会被当成下一年。结束时间仍按跨年处理：同时出现 12 月和 1 月，
+    且相差超过半年时，1 月到 6 月算下一年。
+    """
+    marks = [(edge.last or edge.first) for edge in edges if (edge.last or edge.first)]
+    months = [mark[0] for mark in marks]
     span = bool(months) and (max(months) - min(months) > 6)
 
     def key(edge: FileEdge):
-        if not edge.first:
+        ts = edge.last or edge.first
+        if not ts:
             return (99, 99, "99:99:99", edge.name)
-        month, day, hms = edge.first
+        month, day, hms = ts
         if span and month <= 6:
             month += 12
         return (month, day, hms, edge.name)
