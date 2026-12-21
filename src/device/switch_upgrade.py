@@ -14,6 +14,7 @@ from device.fetch import run_dir, valid_ipv4
 
 TFTP_PORT = 69
 TELNET_PORT = 23
+REBOOT_COMMAND = "reboot"
 _SWITCH_FILE = "switch_devices.json"
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _PROMPT = re.compile(r"(?:^|\n)[^\n]*#\s*$")
@@ -238,6 +239,17 @@ class TelnetShell:
             return "", True
         return text, False
 
+    def reboot(self, wait: float = 15) -> bool:
+        """执行 reboot。设备重启时连接会断开，断开或超时都算已发出。返回连接是否已断开。"""
+        self._send(REBOOT_COMMAND)
+        try:
+            self._read_until(lambda _seen: False, wait, "")
+        except ConnectionError:
+            return True
+        except TimeoutError:
+            return False
+        return False
+
     def _send(self, text: str) -> None:
         if self.sock is None:
             raise ConnectionError("telnet 未连接")
@@ -369,7 +381,13 @@ def upgrade_switch(
             output, dropped = shell.run(app_command(local_ip), 600)
             if not dropped and _app_failed(output):
                 raise RuntimeError(output.strip() or "APP 升级命令失败")
-            done.append("APP 已升级" if not dropped else "APP 已执行升级，连接已断开")
+            if dropped:
+                done.append("APP 已执行升级，连接已断开，未再发送 reboot")
+            else:
+                done.append("APP 已升级")
+                progress(f"{host} APP 升级完成，正在重启设备系统（reboot）…")
+                gone = shell.reboot()
+                done.append("已执行 reboot，设备正在重启" if gone else "已发送 reboot")
         return f"{host} " + "，".join(done)
     except Exception as exc:
         if done:

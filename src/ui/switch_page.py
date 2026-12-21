@@ -58,7 +58,8 @@ class SwitchPage:
             card,
             "本机作为 TFTP 服务器提供升级包，telnet 以 root 登录交换板。"
             "SWM：tftp -g -r 升级包 本机IP，再 chmod 777 升级包 && ./升级包。"
-            "APP：cd /com && ./update-app.sh 本机IP force。两项都勾选时先升级 SWM，再升级 APP。"
+            "APP：cd /com && ./update-app.sh 本机IP force，升级完成后执行 reboot 重启设备系统。"
+            "两项都勾选时先升级 SWM，再升级 APP。"
             "需要允许本机 UDP 69 端口，并让交换板能访问本机 IP。",
         )
         self.status = tk.Label(card, textvariable=self.status_var, bg=PANEL, fg=MUTED, anchor="w")
@@ -193,7 +194,7 @@ class SwitchPage:
         )
         if chosen:
             self.app_files = [str(item) for item in chosen]
-            self.app_files_var.set("；".join(Path(item).name for item in self.app_files))
+            self.app_files_var.set("；".join(self.app_files))
 
     def upgrade_all(self) -> None:
         do_swm = bool(self.swm_var.get())
@@ -241,7 +242,7 @@ class SwitchPage:
         if do_swm:
             steps.append(f"SWM 服务组件（{name}）")
         if do_app:
-            steps.append(f"APP（cd /com && ./update-app.sh {local_ip} force）")
+            steps.append(f"APP（cd /com && ./update-app.sh {local_ip} force，完成后执行 reboot 重启设备系统）")
         served = ([name] if name else []) + [Path(item).name for item in app_files]
         serving = f"本机 {local_ip} 将作为 TFTP 服务器提供：{'、'.join(served)}。\n" if served else ""
         if not messagebox.askyesno(
