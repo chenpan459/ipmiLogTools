@@ -4,6 +4,7 @@ AnalyzedLog/
 cache/
 device_hosts.json
 upgrade_devices.json
+switch_devices.json
 *.sqlite
 
 __pycache__/

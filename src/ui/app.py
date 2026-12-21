@@ -25,11 +25,13 @@ from device.fetch import (
     versions_match,
     write_dms_endpoint,
 )
+from device.switch_upgrade import upgrade_switches
 from winutil.win_shell import install_windows_drop
 from ui.blade_page import BladePage
 from ui.chassis_page import ChassisPage
 from ui.dms_page import DmsPage
 from ui.ssh_page import SshPage
+from ui.switch_page import SwitchPage
 from ui.upgrade_page import UpgradePage
 from ui.jobs import Analyzer
 from ui.kit import UiKit
@@ -200,6 +202,7 @@ class DesktopApp:
         self.chassis_page = ChassisPage(self, notebook)
         self.dms_page = DmsPage(self, notebook)
         self.upgrade_page = UpgradePage(self, notebook)
+        self.switch_page = SwitchPage(self, notebook)
         self.ssh_page = SshPage(self, notebook)
 
     def accept_dropped(self, paths: list[str]) -> None:
@@ -253,6 +256,7 @@ class DesktopApp:
         buttons = (
             self.connect_btn, self.fetch_btn,
             *self.upgrade_page.action_buttons(),
+            *self.switch_page.action_buttons(),
             *self.dms_page.action_buttons(),
             *self.blade_page.action_buttons(),
             *self.chassis_page.action_buttons(),
@@ -288,7 +292,7 @@ class DesktopApp:
     def start_device(
         self, kind: str, host: str, user: str, password: str, message: str,
         image: str = "", dms: tuple[str, str] = ("", ""), command: str = "",
-        hosts: tuple[str, ...] = (), version: str = "",
+        hosts: tuple[str, ...] = (), version: str = "", options: dict | None = None,
     ) -> None:
         with self._device_lock:
             if self._device_state == "running":
@@ -309,7 +313,7 @@ class DesktopApp:
             self.dms_page.show_pending("正在读取 DMS 配置…")
         threading.Thread(
             target=self._device_worker,
-            args=(kind, host, user, password, image, dms, command, hosts, version),
+            args=(kind, host, user, password, image, dms, command, hosts, version, options or {}),
             daemon=True,
         ).start()
         self.root.after(200, self._poll_device)
@@ -370,8 +374,9 @@ class DesktopApp:
 
     def _device_worker(
         self, kind: str, host: str, user: str, password: str, image: str, dms: tuple[str, str], command: str,
-        hosts: tuple[str, ...] = (), expected: str = "",
+        hosts: tuple[str, ...] = (), expected: str = "", options: dict | None = None,
     ) -> None:
+        options = options or {}
         try:
             def progress(text: str, report: str | None = None) -> None:
                 with self._device_lock:
@@ -395,6 +400,10 @@ class DesktopApp:
                 text = f"已推送到 {remote}"
             elif kind == "upgrade_many":
                 text = self._upgrade_many(hosts, user, password, image, progress, expected)
+            elif kind == "switch_upgrade":
+                text = upgrade_switches(
+                    hosts, image, bool(options.get("app")), tuple(options.get("app_files") or ()), command, progress,
+                )
             elif kind == "upgrade":
                 command = start_upgrade(host, user, password, image)
                 text = f"已下发升级：{command}"
@@ -423,6 +432,7 @@ class DesktopApp:
                 "push": "推送失败",
                 "upgrade": "升级失败",
                 "upgrade_many": "升级失败",
+                "switch_upgrade": "交换板升级失败",
                 "dms_read": "读取 DMS 失败",
                 "dms_write": "下发 DMS 失败",
                 "fru_blade_read": "读取刀片 FRU 失败",
@@ -451,6 +461,8 @@ class DesktopApp:
                 self.upgrade_page.show_status(message)
                 if report:
                     self.upgrade_page.show_progress(report)
+            elif self._device_kind == "switch_upgrade":
+                self.switch_page.show_status(message)
             self.root.after(200, self._poll_device)
             return
         self._set_device_busy(False)
@@ -463,6 +475,8 @@ class DesktopApp:
                 self.dms_page.show_error(error or message)
             elif self._device_kind == "upgrade_many":
                 self.upgrade_page.show_output(error or message, ok=False)
+            elif self._device_kind == "switch_upgrade":
+                self.switch_page.show_output(error or message, ok=False)
             self.set_status(error or message)
             messagebox.showerror("设备", error or message)
             with self._device_lock:
@@ -500,6 +514,10 @@ class DesktopApp:
                 self.upgrade_page.show_output(message, ok=True)
                 self.set_status("升级成功")
                 messagebox.showinfo("一起升级", message)
+            elif kind == "switch_upgrade":
+                self.switch_page.show_output(message, ok=True)
+                self.set_status("交换板升级命令已执行")
+                messagebox.showinfo("交换板升级", message)
             else:
                 self.set_status(message)
             if dest:

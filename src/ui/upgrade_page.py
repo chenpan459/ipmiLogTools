@@ -16,14 +16,14 @@ from device.fetch import (
     save_upgrade_devices,
     valid_ipv4,
 )
-from ui.theme import AMBER, BG, GREEN, LINE, MUTED, PANEL, RED, TEXT
+from ui.theme import AMBER, BG, BLUE, GREEN, LINE, MUTED, PANEL, RED, TEXT
 
 
 class UpgradePage:
     def __init__(self, app, notebook: ttk.Notebook) -> None:
         self.app = app
         self.frame = tk.Frame(notebook, bg=BG)
-        notebook.add(self.frame, text="升级", image=app.kit.icon("upgrade"), compound="left")
+        notebook.add(self.frame, text="MPU升级", image=app.kit.icon("mpu"), compound="left")
         self.frame.columnconfigure(0, weight=1)
         self.frame.rowconfigure(1, weight=1)
         self.image_var = tk.StringVar()
@@ -53,9 +53,9 @@ class UpgradePage:
         self.show_status("升级成功" if ok else "有设备升级失败", GREEN if ok else RED)
 
     def _build(self) -> None:
-        outer, card = self.app.kit.card(self.frame, AMBER)
+        outer, card = self.app.kit.card(self.frame, BLUE)
         outer.grid(row=0, column=0, sticky="ew", padx=16, pady=(12, 8))
-        self.app.kit.heading(card, "批量升级", "upgrade", AMBER)
+        self.app.kit.heading(card, "MPU 批量升级", "mpu", BLUE)
         self.app.kit.caption(
             card,
             "使用顶部的用户和密码。升级前记录每台设备的 DMS 地址，推送升级包并执行 updateEngine。"
@@ -95,7 +95,7 @@ class UpgradePage:
 
         actions = tk.Frame(card, bg=PANEL)
         actions.pack(anchor="w", pady=(12, 0))
-        self.upgrade_btn = self.app.kit.button(actions, "一起升级", self.upgrade_all, "upgrade", "amber")
+        self.upgrade_btn = self.app.kit.button(actions, "一起升级", self.upgrade_all, "mpu", "blue")
         self.upgrade_btn.pack(side="left")
 
         result_outer, result = self.app.kit.card(self.frame, "")

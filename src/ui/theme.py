@@ -17,6 +17,7 @@ GREEN = "#0b6a3c"
 AMBER = "#8a5600"
 RED = "#b42318"
 BLUE = "#1d4f91"
+ROSE = "#9d255f"
 HIT = "#ffe08a"
 SOFT = "#f7f9fb"
 RULE_BG = "#f6f5fa"
@@ -31,6 +32,7 @@ TONES = {
     "amber": ("#fff6e8", AMBER, "#ffe8c7"),
     "red": ("#fdeeee", RED, "#f8d6d2"),
     "violet": ("#f4f0fb", "#5b458f", "#e6def6"),
+    "rose": ("#fbeef4", "#9d255f", "#f4d6e5"),
 }
 
 PILLS = [
