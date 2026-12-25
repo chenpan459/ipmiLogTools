@@ -42,9 +42,9 @@ if errorlevel 1 (
 
 if exist "%~dp0build" rmdir /s /q "%~dp0build"
 set "OUT=%~dp0..\release"
-if exist "%OUT%\CHMC日志分析.exe" (
-  del /f /q "%OUT%\CHMC日志分析.exe"
-  if exist "%OUT%\CHMC日志分析.exe" (
+if exist "%OUT%\mpu助手.exe" (
+  del /f /q "%OUT%\mpu助手.exe"
+  if exist "%OUT%\mpu助手.exe" (
     %PY% "%~dp0winutil\win_msg.py" exe-busy
     pause
     exit /b 1
@@ -62,9 +62,9 @@ if errorlevel 1 (
 )
 
 set "OUT=%~dp0..\release"
-if not exist "%OUT%\CHMC日志分析.exe" (
+if not exist "%OUT%\mpu助手.exe" (
   %PY% "%~dp0winutil\win_msg.py" no-exe
-  echo %OUT%\CHMC日志分析.exe
+  echo %OUT%\mpu助手.exe
   pause
   exit /b 1
 )
@@ -73,8 +73,8 @@ if exist "%~dp0build" rmdir /s /q "%~dp0build"
 
 echo.
 echo Built one file:
-echo %OUT%\CHMC日志分析.exe
+echo %OUT%\mpu助手.exe
 echo.
-%PY% "%~dp0winutil\win_msg.py" ok "%OUT%\CHMC日志分析.exe"
+%PY% "%~dp0winutil\win_msg.py" ok "%OUT%\mpu助手.exe"
 pause
 exit /b 0

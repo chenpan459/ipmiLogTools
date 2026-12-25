@@ -38,7 +38,7 @@ from ui.upgrade_page import UpgradePage
 from ui.jobs import Analyzer
 from ui.kit import UiKit
 from ui.log_page import LogPage
-from ui.theme import BG, BLUE, GREEN, LINE, LINK_BG, MUTED, PANEL, PANEL2, TEXT, VERSION, asset_path
+from ui.theme import APP_NAME, BG, BLUE, GREEN, LINE, LINK_BG, MUTED, PANEL, PANEL2, TEXT, VERSION, asset_path
 
 
 class DesktopApp:
@@ -62,7 +62,7 @@ class DesktopApp:
         self.mono = ("Consolas", 10) if sys.platform == "win32" else ("TkFixedFont", 10)
         self.kit = UiKit(root, self.ui_font)
 
-        root.title(f"CHMC 日志操作分析 {VERSION}")
+        root.title(f"{APP_NAME} {VERSION}")
         self._set_window_icon()
         root.geometry("1440x820")
         root.minsize(1100, 640)
@@ -157,7 +157,7 @@ class DesktopApp:
         tk.Frame(header, bg=BLUE, width=4).pack(side="left", fill="y")
         bar = tk.Frame(header, bg=PANEL, padx=16, pady=12)
         bar.pack(side="left", fill="x", expand=True)
-        tk.Label(bar, text="CHMC 日志操作分析", bg=PANEL, fg=TEXT, font=(self.ui_font[0], 15, "bold")).pack(side="left")
+        tk.Label(bar, text=APP_NAME, bg=PANEL, fg=TEXT, font=(self.ui_font[0], 15, "bold")).pack(side="left")
         tk.Label(bar, text=f"v{VERSION}", bg=PANEL, fg=MUTED).pack(side="left", padx=(8, 0))
         self.path_var = tk.StringVar()
         tk.Label(bar, textvariable=self.path_var, bg=PANEL, fg=MUTED, anchor="w").pack(side="left", fill="x", expand=True, padx=16)

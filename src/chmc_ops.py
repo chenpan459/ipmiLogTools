@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""CHMC 日志操作分析的启动入口。
+"""mpu助手的启动入口。
 
     python3 src/chmc_ops.py
     ./chmc-ops
 
-Windows 双击仓库根目录的 CHMC日志分析.bat。
+Windows 双击仓库根目录的 mpu助手.bat。
 在 Windows 上双击 build_windows.bat，生成当前目录下的
-release\\CHMC日志分析.exe。运行库已经打进这一个文件。
+release\\mpu助手.exe。运行库已经打进这一个文件。
 """
 
 from __future__ import annotations
@@ -63,7 +63,7 @@ def install_frozen_excepthook() -> None:
             pass
         if not issubclass(exc_type, KeyboardInterrupt):
             try:
-                messagebox.showerror("CHMC 日志分析", text[-2000:])
+                messagebox.showerror("mpu助手", text[-2000:])
             except Exception:
                 pass
 

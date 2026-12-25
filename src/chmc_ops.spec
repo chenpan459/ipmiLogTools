@@ -1,7 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 """Windows 上由 build_windows.bat 调用。
 
-生成单个 release\\CHMC日志分析.exe，Python 和界面库都在这个文件里。
+生成单个 release\\mpu助手.exe，Python 和界面库都在这个文件里。
 中间文件放在临时目录，不在 src\\build。
 """
 
@@ -106,7 +106,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name="CHMC日志分析",
+    name="mpu助手",
     icon=str(src / "assets" / "chassis.ico"),
     debug=False,
     bootloader_ignore_signals=False,
