@@ -43,7 +43,7 @@ class MacPage:
         if ok:
             self.stored_eth0_var.set(self.eth0_var.get())
             self.stored_second_var.set(self.second_var.get())
-        self.show_status("MAC 烧录成功" if ok else "MAC 烧录失败", GREEN if ok else RED)
+        self.show_status("MAC 烧录完成，设备正在重启" if ok else "MAC 烧录失败", GREEN if ok else RED)
 
     def show_error(self, message: str) -> None:
         self._show_output(message)
@@ -64,7 +64,7 @@ class MacPage:
             "VENDOR_LAN_MAC_ID 共 12 字节：前 6 字节是 eth0 的 MAC，后 6 字节是 eth1 的 MAC。两路可以相同。"
             "只改 eth0 时，eth1 保持读取到的地址。"
             "写入命令是 vendor_storage -w VENDOR_LAN_MAC_ID -t hex -i 后跟 24 位十六进制，不要加冒号。"
-            "写完先读回确认，一致后再 reboot。重启后 U-Boot 才会把新 MAC 填进设备树。",
+            "写入后执行 reboot 重启设备。",
         )
         self.status = tk.Label(card, textvariable=self.status_var, bg=PANEL, fg=MUTED, anchor="w")
         self.status.pack(anchor="w", pady=(8, 0))
@@ -149,7 +149,7 @@ class MacPage:
             "烧录 MAC",
             f"{current}将向 {host} 写入 eth0 {eth0}、eth1 {second}。\n"
             f"命令：vendor_storage -w VENDOR_LAN_MAC_ID -t hex -i {payload}\n"
-            "写完读回确认，一致后执行 reboot。继续？",
+            "写入后执行 reboot。继续？",
         ):
             return
         self.eth0_var.set(eth0)

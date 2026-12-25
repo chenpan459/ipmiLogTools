@@ -3,15 +3,12 @@
 from __future__ import annotations
 
 import re
-import time
 
 from device.fetch import _client, normalize_host
 
 LAN_MAC_ID = "VENDOR_LAN_MAC_ID"
 READ_COMMAND = f"vendor_storage -r {LAN_MAC_ID} -t hex"
 REBOOT_COMMAND = "reboot"
-_REBOOT_WAIT = 8 * 60
-_REBOOT_POLL = 5
 _LIVE_MARK = "__MAC_LIVE__"
 _IFACE = re.compile(r"^[A-Za-z0-9._-]+$")
 _MAC_TEXT = re.compile(r"^[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5}$")
@@ -104,7 +101,7 @@ def read_lan_mac(host: str, user: str, password: str) -> dict:
 
 
 def burn_lan_mac(host: str, user: str, password: str, eth0: str, second: str, progress) -> str:
-    """写入 12 字节 MAC，读回一致后重启，并等到设备恢复。"""
+    """写入 12 字节 MAC 后直接重启。"""
     host = normalize_host(host)
     eth0 = normalize_mac(eth0)
     second = normalize_mac(second)
@@ -115,37 +112,16 @@ def burn_lan_mac(host: str, user: str, password: str, eth0: str, second: str, pr
         code, written = _run(client, command, 20)
         if code != 0 or _command_failed(written):
             raise RuntimeError(written or f"写入 MAC 失败，退出码 {code}")
-        progress(f"正在读回 {host} 的 MAC…")
-        code, vendor = _run(client, READ_COMMAND, 20)
-        if code != 0 or _command_failed(vendor):
-            raise RuntimeError(vendor or "写入后读回失败，未重启")
-        got_eth0, got_second = parse_vendor_mac(vendor)
-        if (got_eth0, got_second) != (eth0, second):
-            raise RuntimeError(
-                f"读回不一致，未重启。写入 eth0 {eth0}、eth1 {second}，"
-                f"读回 eth0 {got_eth0}、eth1 {got_second}"
-            )
-        progress(f"{host} 读回一致，正在重启…")
+        progress(f"{host} 已写入，正在重启…")
         _reboot(client)
     finally:
         client.close()
-    info = _wait_after_reboot(host, user, password, eth0, second, progress)
-    live = _live_text(info["live"])
-    lines = [
-        f"{host} 烧录成功",
+    return "\n".join([
+        f"{host} 烧录完成",
         f"eth0 {eth0}",
         f"eth1 {second}",
-        "读回与写入一致，已执行 reboot",
-    ]
-    if live:
-        lines.append(f"重启后网口 {live}")
-    for name, expected in (("eth0", eth0), ("eth1", second)):
-        current = next((mac for iface, mac in info["live"] if iface == name), "")
-        if current and current != expected:
-            lines.append(f"{name} 当前地址仍是 {current}，与写入的 {expected} 不一致")
-        elif current:
-            lines.append(f"{name} 当前地址 {current}")
-    return "\n".join(lines)
+        "已执行 reboot，设备正在重启",
+    ])
 
 
 def format_read(info: dict) -> str:
@@ -235,26 +211,3 @@ def _reboot(client) -> None:
             pass
     except Exception:
         return
-
-
-def _wait_after_reboot(host: str, user: str, password: str, eth0: str, second: str, progress) -> dict:
-    deadline = time.monotonic() + _REBOOT_WAIT
-    saw_down = False
-    while time.monotonic() < deadline:
-        try:
-            info = read_lan_mac(host, user, password)
-        except Exception:
-            saw_down = True
-            progress(f"等待 {host} 重启…")
-            time.sleep(_REBOOT_POLL)
-            continue
-        if saw_down:
-            if (info["eth0"], info["second"]) != (eth0, second):
-                raise RuntimeError(
-                    f"重启后读回 eth0 {info['eth0']}、eth1 {info['second']}，"
-                    f"与写入的 eth0 {eth0}、eth1 {second} 不一致"
-                )
-            return info
-        progress(f"等待 {host} 开始重启…")
-        time.sleep(_REBOOT_POLL)
-    raise TimeoutError(f"{host} 在 {_REBOOT_WAIT // 60} 分钟内没有完成重启")

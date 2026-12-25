@@ -545,7 +545,7 @@ class DesktopApp:
                 self.set_status("已读取 MAC")
             elif kind == "mac_write":
                 self.mac_page.show_output(message, ok=True)
-                self.set_status("MAC 烧录成功")
+                self.set_status("MAC 烧录完成，设备正在重启")
                 messagebox.showinfo("烧录 MAC", message)
             else:
                 self.set_status(message)

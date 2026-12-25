@@ -5,7 +5,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-VERSION = "1.0.0"
+VERSION = "1.0.8"
 
 BG = "#eef1f5"
 PANEL = "#ffffff"
