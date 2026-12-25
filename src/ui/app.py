@@ -25,11 +25,13 @@ from device.fetch import (
     versions_match,
     write_dms_endpoint,
 )
+from device.lan_mac import burn_lan_mac, format_read, read_lan_mac
 from device.switch_upgrade import upgrade_switches
 from winutil.win_shell import install_windows_drop
 from ui.blade_page import BladePage
 from ui.chassis_page import ChassisPage
 from ui.dms_page import DmsPage
+from ui.mac_page import MacPage
 from ui.ssh_page import SshPage
 from ui.switch_page import SwitchPage
 from ui.upgrade_page import UpgradePage
@@ -54,6 +56,7 @@ class DesktopApp:
         self._device_dms_ip = ""
         self._device_dms_port = ""
         self._device_report = ""
+        self._device_mac: dict | None = None
         self._linked_host = ""
         self.ui_font = ("Microsoft YaHei UI", 10) if sys.platform == "win32" else ("TkDefaultFont", 10)
         self.mono = ("Consolas", 10) if sys.platform == "win32" else ("TkFixedFont", 10)
@@ -203,6 +206,7 @@ class DesktopApp:
         self.dms_page = DmsPage(self, notebook)
         self.upgrade_page = UpgradePage(self, notebook)
         self.switch_page = SwitchPage(self, notebook)
+        self.mac_page = MacPage(self, notebook)
         self.ssh_page = SshPage(self, notebook)
 
     def accept_dropped(self, paths: list[str]) -> None:
@@ -257,6 +261,7 @@ class DesktopApp:
             self.connect_btn, self.fetch_btn,
             *self.upgrade_page.action_buttons(),
             *self.switch_page.action_buttons(),
+            *self.mac_page.action_buttons(),
             *self.dms_page.action_buttons(),
             *self.blade_page.action_buttons(),
             *self.chassis_page.action_buttons(),
@@ -307,6 +312,7 @@ class DesktopApp:
             self._device_dms_ip = ""
             self._device_dms_port = ""
             self._device_report = ""
+            self._device_mac = None
         self._set_device_busy(True)
         self.set_status(message)
         if kind == "dms_read":
@@ -388,6 +394,7 @@ class DesktopApp:
             version = ""
             dms_ip = ""
             dms_port = ""
+            mac_info = None
             if kind == "connect":
                 version = read_chassis_version(host, user, password)
                 text = f"已连接 {host}，机框版本 {version}"
@@ -403,6 +410,13 @@ class DesktopApp:
             elif kind == "switch_upgrade":
                 text = upgrade_switches(
                     hosts, image, bool(options.get("app")), tuple(options.get("app_files") or ()), command, progress,
+                )
+            elif kind == "mac_read":
+                mac_info = read_lan_mac(host, user, password)
+                text = format_read(mac_info)
+            elif kind == "mac_write":
+                text = burn_lan_mac(
+                    host, user, password, str(options.get("eth0") or ""), str(options.get("second") or ""), progress,
                 )
             elif kind == "upgrade":
                 command = start_upgrade(host, user, password, image)
@@ -424,6 +438,7 @@ class DesktopApp:
                 self._device_version = version
                 self._device_dms_ip = dms_ip
                 self._device_dms_port = dms_port
+                self._device_mac = mac_info
                 self._device_error = ""
         except Exception as exc:  # noqa: BLE001 - shown in the window
             failed = {
@@ -433,6 +448,8 @@ class DesktopApp:
                 "upgrade": "升级失败",
                 "upgrade_many": "升级失败",
                 "switch_upgrade": "交换板升级失败",
+                "mac_read": "读取 MAC 失败",
+                "mac_write": "烧录 MAC 失败",
                 "dms_read": "读取 DMS 失败",
                 "dms_write": "下发 DMS 失败",
                 "fru_blade_read": "读取刀片 FRU 失败",
@@ -455,6 +472,7 @@ class DesktopApp:
             dms_ip = self._device_dms_ip
             dms_port = self._device_dms_port
             report = self._device_report
+            mac_info = self._device_mac
         if state == "running":
             self.set_status(message)
             if self._device_kind == "upgrade_many":
@@ -463,6 +481,8 @@ class DesktopApp:
                     self.upgrade_page.show_progress(report)
             elif self._device_kind == "switch_upgrade":
                 self.switch_page.show_status(message)
+            elif self._device_kind in {"mac_read", "mac_write"}:
+                self.mac_page.show_status(message)
             self.root.after(200, self._poll_device)
             return
         self._set_device_busy(False)
@@ -477,6 +497,8 @@ class DesktopApp:
                 self.upgrade_page.show_output(error or message, ok=False)
             elif self._device_kind == "switch_upgrade":
                 self.switch_page.show_output(error or message, ok=False)
+            elif self._device_kind in {"mac_read", "mac_write"}:
+                self.mac_page.show_error(error or message)
             self.set_status(error or message)
             messagebox.showerror("设备", error or message)
             with self._device_lock:
@@ -518,6 +540,13 @@ class DesktopApp:
                 self.switch_page.show_output(message, ok=True)
                 self.set_status("交换板升级命令已执行")
                 messagebox.showinfo("交换板升级", message)
+            elif kind == "mac_read" and mac_info:
+                self.mac_page.show_read(mac_info, message)
+                self.set_status("已读取 MAC")
+            elif kind == "mac_write":
+                self.mac_page.show_output(message, ok=True)
+                self.set_status("MAC 烧录成功")
+                messagebox.showinfo("烧录 MAC", message)
             else:
                 self.set_status(message)
             if dest:
